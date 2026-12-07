@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: twdtd-console
+data:
+  PORT: "8080"
+  DEMO_MODE: "true"
+  COOKIE_SECURE: "true"
+  # Traefik (RKE2 ingress) appends the client address to X-Forwarded-For.
+  TRUST_PROXY_HOPS: "1"
+  PAM_GROUP_PREFIX: DEMOBANK-TWDTD
+  BESU_MODE: sim
+  CANTON_MODE: sim

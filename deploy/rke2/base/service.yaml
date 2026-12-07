@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: twdtd-console
+spec:
+  selector:
+    app.kubernetes.io/name: twdtd-console
+  ports:
+    - name: http
+      port: 80
+      targetPort: http

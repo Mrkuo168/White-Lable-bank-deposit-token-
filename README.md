@@ -83,6 +83,7 @@ CI（`.github/workflows/ci.yml`）另跑 Daml 建置與測試、forge 測試、S
 - [身分與 PAM 串接](docs/PAM-INTEGRATION.md)
 - [資安檢核與弱點掃描](docs/SECURITY-REVIEW.md)
 - [GCP 部署手冊](docs/GCP-DEPLOYMENT.md)
+- [地端部署手冊（RKE2）](docs/ONPREM-RKE2.md)
 
 ## 授權
 

@@ -1,0 +1,20 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: twdtd-console
+spec:
+  # RKE2 v1.36+ ships Traefik as the default ingress controller.
+  ingressClassName: traefik
+  tls:
+    - hosts: [twdtd.bank.internal]
+      secretName: twdtd-console-tls # issued by the bank's internal CA
+  rules:
+    - host: twdtd.bank.internal
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: twdtd-console
+                port: { name: http }
