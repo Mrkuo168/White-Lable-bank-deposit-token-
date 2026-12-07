@@ -53,7 +53,7 @@ jobs:
           dpm test
 
   solidity:
-    name: Solidity (forge test)
+    name: Solidity (forge test + Slither)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -61,6 +61,11 @@ jobs:
       - name: forge test
         working-directory: contracts
         run: forge test -vv
+      - name: Slither (fail on medium or higher)
+        working-directory: contracts
+        run: |
+          python3 -m pip install --quiet slither-analyzer==0.11.6
+          slither . --filter-paths "test/" --fail-medium
 
   sast:
     name: SAST (Semgrep)

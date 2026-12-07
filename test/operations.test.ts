@@ -97,4 +97,44 @@ describe("maker / checker operations", () => {
     expect(app.audit.list({ action: "INVARIANT_CHECK", result: "ALERT" })).toHaveLength(1);
     await expect(app.ops.create(maker, { type: "MINT", chain: "CANTON", toWallet: "HQ", amount: 5 })).rejects.toThrow(/預檢/);
   });
+
+  it("does not release the earmark when submission times out after the ledger applied it", async () => {
+    const app = await testApp();
+    const adapter: any = app.router.route("CANTON").adapter;
+    const original = adapter.submit.bind(adapter);
+    adapter.submit = async (i: any) => {
+      await original(i);
+      throw new Error("socket hang up");
+    };
+    const r = await app.ops.create(maker, { type: "MINT", chain: "CANTON", toWallet: "HQ", amount: 5_000_000 });
+    const done = await app.ops.approve(checker, r.id, true);
+    expect(done.status).toBe("SETTLED");
+    expect((await app.ops.reconcile()).ok).toBe(true);
+  });
+
+  it("keeps the earmark while a timed-out submission is unconfirmed", async () => {
+    const app = await testApp();
+    const adapter: any = app.router.route("CANTON").adapter;
+    adapter.submit = async () => {
+      throw new Error("request timed out");
+    };
+    const r = await app.ops.create(maker, { type: "MINT", chain: "CANTON", toWallet: "HQ", amount: 5_000_000 });
+    const pending = await app.ops.approve(checker, r.id, true);
+    expect(pending.status).toBe("SUBMITTED");
+    expect(app.core.snapshot().earmarked).toBe(5_000_000);
+    expect((await app.ops.reconcile()).ok).toBe(true);
+  });
+
+  it("fails and releases the earmark on a definite ledger refusal", async () => {
+    const app = await testApp();
+    const r = await app.ops.create(maker, { type: "MINT", chain: "CANTON", toWallet: "HQ", amount: 5_000_000 });
+    const adapter: any = app.router.route("CANTON").adapter;
+    const { LedgerRejection } = await import("../src/chains/sim/cantonSim.js");
+    adapter.submit = async () => {
+      throw new LedgerRejection("FAILED_PRECONDITION", "supplyCap exceeded");
+    };
+    const done = await app.ops.approve(checker, r.id, true);
+    expect(done.status).toBe("FAILED");
+    expect(app.core.snapshot().earmarked).toBe(0);
+  });
 });

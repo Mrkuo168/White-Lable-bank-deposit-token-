@@ -6,6 +6,7 @@ import {KeyRegistry} from "./KeyRegistry.sol";
 interface IToken {
     function mint(address to, uint256 amount) external;
     function burn(address from, uint256 amount) external;
+    function totalSupply() external view returns (uint256);
 }
 
 interface IERC165 {
@@ -58,11 +59,21 @@ contract SettlementConsumer {
         0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141;
     uint256 private constant SECP256K1_N_HALF = SECP256K1_N / 2;
 
+    /// Longest lifetime a signed CSI may have; bounds the replay window of a leaked signature.
+    uint64 public constant MAX_VALIDITY = 1 days;
+    /// Tolerated clock skew between the signing service and the chain.
+    uint64 public constant MAX_CLOCK_SKEW = 5 minutes;
+
     KeyRegistry public immutable KEY_REGISTRY;
     address public admin;
+    address public pendingAdmin;
     address public forwarder;
+    bool public paused;
     mapping(address => bool) public allowlistedRelayers;
     mapping(bytes32 => bool) public executed;
+    /// Issuance ceiling per token (0 = asset not registered). Only mints are capped,
+    /// so redemptions keep working if the cap is lowered below the outstanding supply.
+    mapping(address => uint256) public assetSupplyCap;
 
     event SettlementExecuted(
         bytes32 indexed instructionId,
@@ -76,6 +87,10 @@ contract SettlementConsumer {
     event ForwarderUpdated(address indexed oldForwarder, address indexed newForwarder);
     event AdminUpdated(address indexed oldAdmin, address indexed newAdmin);
     event RelayerUpdated(address indexed relayer, bool allowed);
+    event AdminTransferStarted(address indexed currentAdmin, address indexed pendingAdmin);
+    event Paused(address indexed by);
+    event Unpaused(address indexed by);
+    event AssetSupplyCapSet(address indexed asset, uint256 cap);
 
     modifier onlyAdmin() {
         _onlyAdmin();
@@ -98,14 +113,19 @@ contract SettlementConsumer {
         emit RelayerUpdated(forwarderAddress, true);
     }
 
-    function onReport(bytes calldata, bytes calldata report) external {
+    modifier whenNotPaused() {
+        require(!paused, "PAUSED");
+        _;
+    }
+
+    function onReport(bytes calldata, bytes calldata report) external whenNotPaused {
         require(msg.sender == forwarder, "FORWARDER_ONLY");
         SettlementReport memory decoded = abi.decode(report, (SettlementReport));
         _settle(decoded.instruction, decoded.signature);
     }
 
     /// @notice Direct settlement call for allowlisted relayer EOAs (Besu pilot)
-    function settle(SettlementReport calldata report) external {
+    function settle(SettlementReport calldata report) external whenNotPaused {
         require(allowlistedRelayers[msg.sender], "RELAYER_UNAUTHORIZED");
         _settle(report.instruction, report.signature);
     }
@@ -116,18 +136,54 @@ contract SettlementConsumer {
         emit RelayerUpdated(relayer, allowed);
     }
 
+    /// Replaces the forwarder and revokes the old one's relayer allowlisting,
+    /// which the constructor granted alongside the forwarder role.
     function setForwarder(address newForwarder) external onlyAdmin {
         require(newForwarder != address(0), "FORWARDER_ZERO");
         address oldForwarder = forwarder;
         forwarder = newForwarder;
+        if (oldForwarder != newForwarder && allowlistedRelayers[oldForwarder]) {
+            allowlistedRelayers[oldForwarder] = false;
+            emit RelayerUpdated(oldForwarder, false);
+        }
+        allowlistedRelayers[newForwarder] = true;
+        emit RelayerUpdated(newForwarder, true);
         emit ForwarderUpdated(oldForwarder, newForwarder);
     }
 
+    /// Two-step admin handover: a mistyped address cannot take the contract over
+    /// or lock it, because the new admin must call acceptAdmin() itself.
     function setAdmin(address newAdmin) external onlyAdmin {
         require(newAdmin != address(0), "ADMIN_ZERO");
+        pendingAdmin = newAdmin;
+        emit AdminTransferStarted(admin, newAdmin);
+    }
+
+    function acceptAdmin() external {
+        require(msg.sender == pendingAdmin, "PENDING_ADMIN_ONLY");
         address oldAdmin = admin;
-        admin = newAdmin;
-        emit AdminUpdated(oldAdmin, newAdmin);
+        admin = msg.sender;
+        pendingAdmin = address(0);
+        emit AdminUpdated(oldAdmin, msg.sender);
+    }
+
+    /// Emergency stop for all settlement (mint, transfer and redeem).
+    function pause() external onlyAdmin {
+        paused = true;
+        emit Paused(msg.sender);
+    }
+
+    function unpause() external onlyAdmin {
+        paused = false;
+        emit Unpaused(msg.sender);
+    }
+
+    /// Registers a token and its issuance ceiling (should track the deposit
+    /// liability set aside for it). cap = 0 de-registers the token.
+    function setAssetSupplyCap(address asset, uint256 cap) external onlyAdmin {
+        require(asset != address(0), "ASSET_ZERO");
+        assetSupplyCap[asset] = cap;
+        emit AssetSupplyCapSet(asset, cap);
     }
 
     function supportsInterface(bytes4 interfaceId) external pure returns (bool) {
@@ -138,7 +194,12 @@ contract SettlementConsumer {
         require(csi.chainId == block.chainid, "CHAIN_ID");
         require(block.timestamp <= csi.expiry, "EXPIRED");
         require(csi.expiry > csi.createdAt, "EXPIRY_ORDER");
+        require(csi.expiry - csi.createdAt <= MAX_VALIDITY, "VALIDITY_TOO_LONG");
+        require(csi.createdAt <= block.timestamp + MAX_CLOCK_SKEW, "CREATED_IN_FUTURE");
         require(csi.asset != address(0), "ASSET_ZERO");
+        uint256 cap = assetSupplyCap[csi.asset];
+        require(cap != 0, "ASSET_NOT_REGISTERED");
+        require(csi.amount != 0, "AMOUNT_ZERO");
         require(!executed[csi.instructionId], "ALREADY_EXECUTED");
         require(csi.intent <= uint8(Intent.BURN_ONLY), "INTENT_INVALID");
         require(csi.instructionId == _deriveInstructionId(csi), "INSTRUCTION_ID");
@@ -150,6 +211,7 @@ contract SettlementConsumer {
         executed[csi.instructionId] = true;
 
         if (csi.intent == uint8(Intent.MINT_ONLY)) {
+            require(IToken(csi.asset).totalSupply() + csi.amount <= cap, "SUPPLY_CAP");
             IToken(csi.asset).mint(csi.toParty, csi.amount);
         } else if (csi.intent == uint8(Intent.BURN_AND_MINT)) {
             IToken(csi.asset).burn(csi.fromParty, csi.amount);

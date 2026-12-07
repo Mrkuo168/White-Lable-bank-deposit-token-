@@ -152,3 +152,25 @@ test_allocate_to_extra_branch = do
   bHq <- balanceOf w.hq
   assertMsg "West branch holds 120" (bWest == 120.0)
   assertMsg "HQ keeps 180" (bHq == 180.0)
+
+-- | Lowering the cap below outstanding supply blocks new issuance but never
+-- blocks redemption (regression: the cap used to block burns too).
+test_burn_allowed_when_cap_lowered : Script ()
+test_burn_allowed_when_cap_lowered = do
+  w <- world
+  let o = w.out
+  credit <- submit w.issuer do
+    exerciseCmd o.hqAccount Account_Credit with
+      amount = 500.0; supplyCid = o.supply; configCid = o.config; instructionId = "0x1"
+  lowered <- submit w.issuer do exerciseCmd o.config IssuerConfig_SetCap with newCap = 100.0
+  submitMustFail w.issuer do
+    exerciseCmd o.hqAccount Account_Credit with
+      amount = 1.0; supplyCid = credit.supplyCid; configCid = lowered; instructionId = "0x2"
+  debit <- submit (actAs w.hq <> readAs w.issuer) do
+    exerciseCmd o.hqAccount Account_Debit with
+      holdingCids = [credit.holdingCid]; amount = 50.0
+      supplyCid = credit.supplyCid; configCid = lowered; instructionId = "0x3"
+  mSupply <- queryContractId w.issuer debit.supplyCid
+  case mSupply of
+    None -> abort "supply state missing"
+    Some supply -> assertMsg "supply is 450" (supply.totalSupply == 450.0)

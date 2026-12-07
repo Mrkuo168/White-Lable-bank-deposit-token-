@@ -6,6 +6,7 @@ import { LocalKeySigner } from "../src/chains/signer.js";
 import { ROLE_ALL, SimBesuAdapter } from "../src/chains/sim/besuSim.js";
 import { SimCantonAdapter } from "../src/chains/sim/cantonSim.js";
 import { ChainRouter } from "../src/chains/router.js";
+import { signerRoles } from "../src/chains/verify.js";
 import { INTENT } from "../src/chains/types.js";
 import { deriveInstructionId, recoverCsiSigner } from "../src/chains/csi.js";
 import { toDamlDecimal, fromDamlDecimal } from "../src/chains/canton/decimal.js";
@@ -62,7 +63,7 @@ describe("Besu simulator (SettlementConsumer semantics)", () => {
 
 describe("Canton simulator (DepositToken semantics)", () => {
   const mk = (actAs = [issuer, hqC, brC]) =>
-    new SimCantonAdapter({ profile: cp, issuerParty: issuer, relayerActAs: new Set(actAs), accounts: new Set([hqC, brC]), kyc: new Set([hqC, brC]), supplyCap: 1_000n });
+    new SimCantonAdapter({ profile: cp, issuerParty: issuer, relayerActAs: new Set(actAs), accounts: new Set([hqC, brC]), kyc: new Set([hqC, brC]), supplyCap: 1_000n, signerRoles: signerRoles([[signer.address(), ROLE_ALL]]) });
 
   it("mints, transfers with change (UTXO) and burns", async () => {
     const c = mk();
@@ -91,12 +92,31 @@ describe("Canton simulator (DepositToken semantics)", () => {
     const i = await buildSignedInstruction({ profile: cp, intent: INTENT.MINT_ONLY, to: hqC, amountRaw: 1n, reference: {} }, signer);
     await expect(c.submit({ ...i, native: { ...i.native, to: brC } })).rejects.toThrow(/does not match/);
   });
+
+  it("rejects a CSI signed by a key that is not a bank key, or edited after signing", async () => {
+    const c = mk();
+    const stranger = new LocalKeySigner("0x" + "77".repeat(32));
+    const forged = await buildSignedInstruction({ profile: cp, intent: INTENT.MINT_ONLY, to: hqC, amountRaw: 1n, reference: {} }, stranger);
+    await expect(c.submit(forged)).rejects.toThrow(/not authorized for intent 0/);
+    const good = await buildSignedInstruction({ profile: cp, intent: INTENT.MINT_ONLY, to: hqC, amountRaw: 1n, reference: {} }, signer);
+    await expect(c.submit({ ...good, csi: { ...good.csi, amount: 999n } })).rejects.toThrow(/instructionId/);
+    expect(await c.totalSupply()).toBe(0n);
+  });
+
+  it("enforces per-intent signer roles (redeem-only key cannot mint)", async () => {
+    const c = new SimCantonAdapter({
+      profile: cp, issuerParty: issuer, relayerActAs: new Set([issuer, hqC, brC]), accounts: new Set([hqC, brC]), kyc: new Set([hqC, brC]),
+      supplyCap: 1_000n, signerRoles: signerRoles([[signer.address(), 1 << INTENT.BURN_ONLY]]),
+    });
+    const mint = await buildSignedInstruction({ profile: cp, intent: INTENT.MINT_ONLY, to: hqC, amountRaw: 1n, reference: {} }, signer);
+    await expect(c.submit(mint)).rejects.toThrow(/not authorized for intent 0/);
+  });
 });
 
 describe("Chain Router", () => {
   it("dispatches on the CSI chain field", async () => {
     const besu = new SimBesuAdapter(bp, new Map([[signer.address(), ROLE_ALL]]));
-    const canton = new SimCantonAdapter({ profile: cp, issuerParty: issuer, relayerActAs: new Set([issuer]), accounts: new Set([hqC]), kyc: new Set(), supplyCap: 10n ** 30n });
+    const canton = new SimCantonAdapter({ profile: cp, issuerParty: issuer, relayerActAs: new Set([issuer]), accounts: new Set([hqC]), kyc: new Set(), supplyCap: 10n ** 30n, signerRoles: signerRoles([[signer.address(), ROLE_ALL]]) });
     const router = new ChainRouter({ BESU: { adapter: besu, profile: bp }, CANTON: { adapter: canton, profile: cp } });
     await router.submit(await buildSignedInstruction({ profile: cp, intent: INTENT.MINT_ONLY, to: hqC, amountRaw: 7n, reference: {} }, signer));
     expect(await canton.totalSupply()).toBe(7n);

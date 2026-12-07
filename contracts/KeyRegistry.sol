@@ -3,11 +3,14 @@ pragma solidity ^0.8.20;
 
 contract KeyRegistry {
     address public admin;
+    address public pendingAdmin;
     mapping(address => bool) public isSigner;
     mapping(address => uint8) public roleMask; // bit i set => signer may sign intent i
 
     event AdminUpdated(address indexed oldAdmin, address indexed newAdmin);
+    event AdminTransferStarted(address indexed currentAdmin, address indexed pendingAdmin);
     event SignerAdded(address indexed signer);
+    event SignerRolesSet(address indexed signer, uint8 roles);
     event SignerRemoved(address indexed signer);
 
     modifier onlyAdmin() {
@@ -27,14 +30,23 @@ contract KeyRegistry {
             isSigner[initialSigner] = true;
             roleMask[initialSigner] = initialRoles;
             emit SignerAdded(initialSigner);
+            emit SignerRolesSet(initialSigner, initialRoles);
         }
     }
 
+    /// Two-step handover: the new admin must call acceptAdmin() itself.
     function setAdmin(address newAdmin) external onlyAdmin {
         require(newAdmin != address(0), "ADMIN_ZERO");
+        pendingAdmin = newAdmin;
+        emit AdminTransferStarted(admin, newAdmin);
+    }
+
+    function acceptAdmin() external {
+        require(msg.sender == pendingAdmin, "PENDING_ADMIN_ONLY");
         address oldAdmin = admin;
-        admin = newAdmin;
-        emit AdminUpdated(oldAdmin, newAdmin);
+        admin = msg.sender;
+        pendingAdmin = address(0);
+        emit AdminUpdated(oldAdmin, msg.sender);
     }
 
     function addSigner(address signer, uint8 roles) external onlyAdmin {
@@ -43,6 +55,7 @@ contract KeyRegistry {
         isSigner[signer] = true;
         roleMask[signer] = roles;
         emit SignerAdded(signer);
+        emit SignerRolesSet(signer, roles);
     }
 
     function removeSigner(address signer) external onlyAdmin {
@@ -57,6 +70,7 @@ contract KeyRegistry {
     }
 
     function canSign(address signer, uint8 intent) external view returns (bool) {
+        if (intent > 7 || !isSigner[signer]) return false;
         return roleMask[signer] & uint8(1 << intent) != 0;
     }
 }

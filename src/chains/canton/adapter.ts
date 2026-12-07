@@ -1,6 +1,8 @@
 import { AdapterStatus, CHAIN, ChainAdapter, INTENT, SignedInstruction, SubmitResult } from "../types.js";
 import { CreatedEvent, LedgerApiError, LedgerClient, LedgerTransaction } from "./ledgerClient.js";
 import { fromDamlDecimal, toDamlDecimal } from "./decimal.js";
+import { ChainProfile } from "../profile.js";
+import { SignerRoles, verifyCsi } from "../verify.js";
 
 export interface CantonLiveConfig {
   ledger: LedgerClient;
@@ -10,6 +12,10 @@ export interface CantonLiveConfig {
   issuerParty: string;
   symbol: string;
   ledgerUrl: string;
+  /** Signing domain of this ledger; the CSI is verified against it before submission. */
+  profile: ChainProfile;
+  /** Bank CSI keys and the intents each may sign (Canton cannot check this itself). */
+  signerRoles: SignerRoles;
 }
 
 /**
@@ -38,6 +44,9 @@ export class CantonLiveAdapter implements ChainAdapter {
     const instructionId = i.csi.instructionId;
     const existing = await this.findReceipt(instructionId);
     if (existing) return { chainRef: existing.contractId, alreadyExecuted: true };
+    // Canton does not check EIP-712 signatures: the relayer's actAs rights alone
+    // could move tokens, so verify signer, intent role, expiry and fields here.
+    verifyCsi(i, this.cfg.profile, this.cfg.signerRoles);
 
     const amount = toDamlDecimal(i.csi.amount);
     let tx: LedgerTransaction;

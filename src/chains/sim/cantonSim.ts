@@ -1,7 +1,7 @@
-import { cantonPartyAddress } from "../csi.js";
 import { ChainProfile } from "../profile.js";
 import { AdapterStatus, CHAIN, ChainAdapter, INTENT, SignedInstruction, SubmitResult } from "../types.js";
 import { randomHex } from "../../util.js";
+import { CsiRejected, SignerRoles, verifyCsi } from "../verify.js";
 
 export class LedgerRejection extends Error {
   constructor(readonly code: string, message: string) {
@@ -26,6 +26,9 @@ export interface SimCantonConfig {
   /** Parties with an active KycApproval. */
   kyc: Set<string>;
   supplyCap: bigint;
+  /** Bank CSI keys and their intent roles, checked off-ledger as CantonLiveAdapter does. */
+  signerRoles: SignerRoles;
+  now?: () => number;
 }
 
 /**
@@ -51,10 +54,11 @@ export class SimCantonAdapter implements ChainAdapter {
     if (prior) return { chainRef: prior, alreadyExecuted: true };
 
     if (csi.chainId !== this.cfg.profile.chainId) throw new LedgerRejection("INVALID_ARGUMENT", "CSI signed for another chain");
-    for (const [field, native] of [["fromParty", i.native.from], ["toParty", i.native.to]] as const) {
-      if (native && cantonPartyAddress(native) !== csi[field]) {
-        throw new LedgerRejection("INVALID_ARGUMENT", `${field} does not match the signed CSI`);
-      }
+    try {
+      verifyCsi(i, this.cfg.profile, this.cfg.signerRoles, (this.cfg.now ?? (() => Math.floor(Date.now() / 1000)))());
+    } catch (err) {
+      if (err instanceof CsiRejected) throw new LedgerRejection("PERMISSION_DENIED", err.message);
+      throw err;
     }
     const { from, to } = i.native;
     const amount = csi.amount;

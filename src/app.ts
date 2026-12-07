@@ -13,6 +13,7 @@ import { besuProfile, cantonProfile } from "./chains/profile.js";
 import { ChainRouter } from "./chains/router.js";
 import { LocalKeySigner } from "./chains/signer.js";
 import { ROLE_ALL, SimBesuAdapter } from "./chains/sim/besuSim.js";
+import { signerRoles } from "./chains/verify.js";
 import { SimCantonAdapter } from "./chains/sim/cantonSim.js";
 import { ChainAdapter, CHAIN } from "./chains/types.js";
 import { AppConfig } from "./config.js";
@@ -78,6 +79,8 @@ export async function createApp(config: AppConfig): Promise<App> {
           issuerParty,
           symbol: config.canton.symbol,
           ledgerUrl: config.canton.ledgerUrl!,
+          profile: cProfile,
+          signerRoles: signerRoles([[signer.address(), ROLE_ALL]]),
         })
       : new SimCantonAdapter({
           profile: cProfile,
@@ -86,6 +89,7 @@ export async function createApp(config: AppConfig): Promise<App> {
           accounts: new Set(onboarded),
           kyc: new Set(onboarded),
           supplyCap: BigInt(10_000_000_000) * 10n ** 18n,
+          signerRoles: signerRoles([[signer.address(), ROLE_ALL]]),
         });
 
   const router = new ChainRouter({
