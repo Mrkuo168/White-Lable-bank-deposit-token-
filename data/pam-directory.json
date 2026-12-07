@@ -1,0 +1,19 @@
+{
+  "_comment": "Fictional Demo Bank staff for the mock PAM provider. Names are masked placeholders; no real people or institutions.",
+  "employees": [
+    { "empId": "1000101", "name": "陳○○", "unit": "總行 資金調度部", "title": "襄理", "status": "ACTIVE", "statusLabel": "在職",
+      "groups": ["DEMOBANK-TWDTD-TREASURY-MAKER", "DEMOBANK-AD-USERS"], "otpDevice": "iPhone ••• 0412" },
+    { "empId": "1000102", "name": "張○○", "unit": "總行 資金調度部", "title": "經理", "status": "ACTIVE", "statusLabel": "在職",
+      "groups": ["DEMOBANK-TWDTD-TREASURY-CHECKER", "DEMOBANK-AD-USERS"], "otpDevice": "Android ••• 7781" },
+    { "empId": "1000201", "name": "黃○○", "unit": "稽核處", "title": "稽核", "status": "ACTIVE", "statusLabel": "在職",
+      "groups": ["DEMOBANK-TWDTD-AUDIT-READONLY", "DEMOBANK-AD-USERS"], "otpDevice": "iPhone ••• 2290" },
+    { "empId": "1000301", "name": "林○○", "unit": "資訊處", "title": "系統管理員", "status": "ACTIVE", "statusLabel": "在職",
+      "groups": ["DEMOBANK-TWDTD-SYSADMIN-PRIV"], "otpDevice": "硬體 Token ••• 5521" },
+    { "empId": "1000401", "name": "李○○", "unit": "東區分行", "title": "理財專員", "status": "ACTIVE", "statusLabel": "在職",
+      "groups": ["DEMOBANK-AD-USERS", "DEMOBANK-BRANCH-WEALTH"], "otpDevice": "Android ••• 1034" },
+    { "empId": "1000501", "name": "吳○○", "unit": "總行 資金調度部", "title": "專員", "status": "DISABLED", "statusLabel": "停用（調職）",
+      "groups": [], "otpDevice": "iPhone ••• 8800" },
+    { "empId": "1000601", "name": "周○○", "unit": "總行 資金調度部", "title": "副理", "status": "ACTIVE", "statusLabel": "在職",
+      "groups": ["DEMOBANK-TWDTD-TREASURY-MAKER", "DEMOBANK-TWDTD-TREASURY-CHECKER"], "otpDevice": "iPhone ••• 6620" }
+  ]
+}

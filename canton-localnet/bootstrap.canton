@@ -1,0 +1,57 @@
+// Canton console bootstrap for the Demo Bank LocalNet.
+// Run from this directory:  $CANTON_HOME/bin/canton daemon -c canton.conf --bootstrap bootstrap.canton
+//
+// 1. Bootstraps a private inter-bank synchronizer "deposits" (in production it
+//    is operated for the participating banks, not on the public Global Synchronizer).
+// 2. Connects participant1 (the bank's own node) and uploads the DepositToken DAR.
+// 3. Allocates node-hosted parties: issuer, HQ custody wallet, branch wallets,
+//    and the regulator observer. In production the regulator runs its own
+//    participant and observes through the synchronizer.
+// 4. Creates the Ledger API user the relayer uses (actAs the bank's parties).
+// 5. Writes parties.json, setup-input.json and one branch-<name>.json per extra branch.
+
+import com.digitalasset.canton.config.RequireTypes.PositiveInt
+import com.digitalasset.canton.version.ProtocolVersion
+
+bootstrap.synchronizer(
+  synchronizerName = "deposits",
+  sequencers = Seq(sequencer1),
+  mediators = Seq(mediator1),
+  synchronizerOwners = Seq(sequencer1),
+  synchronizerThreshold = PositiveInt.one,
+  staticSynchronizerParameters = StaticSynchronizerParameters.defaultsWithoutKMS(ProtocolVersion.latest),
+)
+
+participant1.synchronizers.connect_local(sequencer1, alias = "deposits")
+participant1.dars.upload("../daml/deposit-token/.daml/dist/deposit-token-0.1.0.dar")
+
+val issuer    = participant1.parties.enable("DemoBank")
+val hq        = participant1.parties.enable("DemoHQ")
+val east      = participant1.parties.enable("DemoBranchEast")
+val west      = participant1.parties.enable("DemoBranchWest")
+val north     = participant1.parties.enable("DemoBranchNorth")
+val regulator = participant1.parties.enable("Regulator")
+
+participant1.ledger_api.users.create(
+  id = "demo-bank-relayer",
+  actAs = Set(issuer, hq, east, west, north),
+  readAs = Set(regulator),
+  primaryParty = Some(issuer),
+)
+
+def write(path: String, body: String): Unit =
+  java.nio.file.Files.write(java.nio.file.Paths.get(path), body.getBytes("UTF-8"))
+
+def p(x: com.digitalasset.canton.topology.PartyId): String = x.toProtoPrimitive
+
+write("parties.json",
+  s"""{"issuer":"${p(issuer)}","HQ":"${p(hq)}","BR-EAST":"${p(east)}","BR-WEST":"${p(west)}","BR-NORTH":"${p(north)}","regulator":"${p(regulator)}"}""")
+
+write("setup-input.json",
+  s"""{"issuer":"${p(issuer)}","hq":"${p(hq)}","branch":"${p(east)}","regulator":"${p(regulator)}","symbol":"TWDTD","currency":"TWD","supplyCap":"10000000000.0","collateralAccountRef":"DEMO-RESERVE-001"}""")
+
+for ((name, party) <- Seq("west" -> west, "north" -> north))
+  write(s"branch-$name.json",
+    s"""{"issuer":"${p(issuer)}","regulator":"${p(regulator)}","symbol":"TWDTD","branch":"${p(party)}"}""")
+
+println("LocalNet ready: parties.json, setup-input.json and branch-*.json written")

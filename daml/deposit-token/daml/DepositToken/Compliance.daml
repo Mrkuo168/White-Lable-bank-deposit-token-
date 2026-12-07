@@ -1,0 +1,49 @@
+module DepositToken.Compliance where
+
+import DepositToken.Types
+
+-- | Issuer-attested KYC. A recipient must present one to receive tokens.
+template KycApproval
+  with
+    issuer  : Party
+    subject : Party
+  where
+    signatory issuer
+    observer  subject
+
+    choice KycApproval_Revoke : ()
+      controller issuer
+      do return ()
+
+-- | Immutable supervisory record; the regulator observes every state change.
+template AuditEvent
+  with
+    issuer        : Party
+    regulator     : Party
+    kind          : AuditKind
+    symbol        : Text
+    amount        : Decimal
+    subject       : Party
+    instructionId : Text  -- ^ CSI instructionId ("" for actions outside the platform)
+  where
+    signatory issuer
+    observer  regulator
+    ensure amount > 0.0
+
+-- | One per settled CSI. Plays the role of Besu's `executed(instructionId)`:
+-- the platform watcher confirms settlement by finding it, and the relayer
+-- refuses to resubmit an instruction that already has one.
+template SettlementReceipt
+  with
+    issuer        : Party
+    regulator     : Party
+    instructionId : Text
+    intent        : SettlementIntent
+    symbol        : Text
+    amount        : Decimal
+    fromParty     : Optional Party
+    toParty       : Optional Party
+  where
+    signatory issuer
+    observer  regulator
+    ensure instructionId /= "" && amount > 0.0

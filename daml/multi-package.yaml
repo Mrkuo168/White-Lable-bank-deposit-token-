@@ -1,0 +1,3 @@
+packages:
+  - ./deposit-token
+  - ./deposit-token-tests

@@ -1,0 +1,154 @@
+module DepositToken.Test where
+
+import Daml.Script
+import DepositToken.Compliance
+import DepositToken.Core
+import DepositToken.Setup
+
+data World = World with
+    issuer    : Party
+    hq        : Party
+    branch        : Party
+    regulator : Party
+    out       : SetupOutput
+
+world : Script World
+world = do
+  issuer <- allocateParty "DemoBank"
+  hq <- allocateParty "DemoHQ"
+  branch <- allocateParty "DemoBranchEast"
+  regulator <- allocateParty "Regulator"
+  out <- setup SetupInput with
+    issuer; hq; branch; regulator
+    symbol = "TWDTD"; currency = "TWD"; supplyCap = 1000.0
+    collateralAccountRef = "DEMO-RESERVE-001"
+  pure World with issuer; hq; branch; regulator; out
+
+balanceOf : Party -> Script Decimal
+balanceOf owner = do
+  hs <- query @Holding owner
+  pure (foldl (+) 0.0 [h.amount | (_, h) <- hs, h.owner == owner])
+
+-- | The platform lifecycle: mint to HQ, atomic HQ -> Branch transfer, Branch redeems.
+test_lifecycle : Script ()
+test_lifecycle = do
+  w <- world
+  let o = w.out
+
+  -- MINT_ONLY (relayer acts as issuer)
+  credit <- submit w.issuer do
+    exerciseCmd o.hqAccount Account_Credit with
+      amount = 120.0; supplyCid = o.supply; configCid = o.config; instructionId = "0xmint"
+  b <- balanceOf w.hq
+  assertMsg "HQ should hold 120" (b == 120.0)
+
+  -- BURN_AND_MINT (relayer acts as HQ and Branch), 100 of 120 with change
+  transfer <- submit (actAs [w.hq, w.branch] <> readAs [w.issuer]) do
+    exerciseCmd o.hqAccount Account_TransferTo with
+      recipient = w.branch; recipientAccountCid = o.branchAccount; kycCid = o.branchKyc
+      holdingCids = [credit.holdingCid]; amount = 100.0; instructionId = "0xxfer"
+  bHq <- balanceOf w.hq
+  bBranch <- balanceOf w.branch
+  assertMsg "HQ keeps 20 change" (bHq == 20.0)
+  assertMsg "Branch holds 100" (bBranch == 100.0)
+
+  -- BURN_ONLY (relayer acts as Branch, reads as issuer for SupplyState)
+  debit <- submit (actAs w.branch <> readAs w.issuer) do
+    exerciseCmd o.branchAccount Account_Debit with
+      holdingCids = [transfer.holdingCid]; amount = 60.0
+      supplyCid = credit.supplyCid; configCid = o.config; instructionId = "0xburn"
+  bBranch2 <- balanceOf w.branch
+  assertMsg "Branch holds 40 after burning 60" (bBranch2 == 40.0)
+  mSupply <- queryContractId w.issuer debit.supplyCid
+  case mSupply of
+    None -> abort "supply state missing"
+    Some supply -> assertMsg "supply is 60" (supply.totalSupply == 60.0)
+
+  -- One receipt per settled CSI, visible to the regulator
+  receipts <- query @SettlementReceipt w.regulator
+  assertMsg "three receipts" (length receipts == 3)
+  audits <- query @AuditEvent w.regulator
+  assertMsg "three audit events" (length audits == 3)
+  pure ()
+
+test_supply_cap_enforced : Script ()
+test_supply_cap_enforced = do
+  w <- world
+  let o = w.out
+  submitMustFail w.issuer do
+    exerciseCmd o.hqAccount Account_Credit with
+      amount = 1000.5; supplyCid = o.supply; configCid = o.config; instructionId = "0xtoo-much"
+
+test_transfer_requires_kyc : Script ()
+test_transfer_requires_kyc = do
+  w <- world
+  let o = w.out
+  credit <- submit w.issuer do
+    exerciseCmd o.hqAccount Account_Credit with
+      amount = 50.0; supplyCid = o.supply; configCid = o.config; instructionId = "0x1"
+  submit w.issuer do exerciseCmd o.branchKyc KycApproval_Revoke
+  submitMustFail (actAs [w.hq, w.branch] <> readAs [w.issuer]) do
+    exerciseCmd o.hqAccount Account_TransferTo with
+      recipient = w.branch; recipientAccountCid = o.branchAccount; kycCid = o.branchKyc
+      holdingCids = [credit.holdingCid]; amount = 10.0; instructionId = "0x2"
+
+test_frozen_holding_cannot_move : Script ()
+test_frozen_holding_cannot_move = do
+  w <- world
+  let o = w.out
+  credit <- submit w.issuer do
+    exerciseCmd o.hqAccount Account_Credit with
+      amount = 50.0; supplyCid = o.supply; configCid = o.config; instructionId = "0x1"
+  frozen <- submit w.issuer do exerciseCmd credit.holdingCid Holding_Freeze
+  submitMustFail (actAs [w.hq, w.branch] <> readAs [w.issuer]) do
+    exerciseCmd o.hqAccount Account_TransferTo with
+      recipient = w.branch; recipientAccountCid = o.branchAccount; kycCid = o.branchKyc
+      holdingCids = [frozen]; amount = 10.0; instructionId = "0x2"
+  submitMustFail (actAs w.hq <> readAs w.issuer) do
+    exerciseCmd o.hqAccount Account_Debit with
+      holdingCids = [frozen]; amount = 10.0
+      supplyCid = credit.supplyCid; configCid = o.config; instructionId = "0x3"
+
+test_duplicate_inputs_not_double_counted : Script ()
+test_duplicate_inputs_not_double_counted = do
+  w <- world
+  let o = w.out
+  credit <- submit w.issuer do
+    exerciseCmd o.hqAccount Account_Credit with
+      amount = 50.0; supplyCid = o.supply; configCid = o.config; instructionId = "0x1"
+  submitMustFail (actAs [w.hq, w.branch] <> readAs [w.issuer]) do
+    exerciseCmd o.hqAccount Account_TransferTo with
+      recipient = w.branch; recipientAccountCid = o.branchAccount; kycCid = o.branchKyc
+      holdingCids = [credit.holdingCid, credit.holdingCid]; amount = 80.0; instructionId = "0x2"
+
+test_issuer_cannot_move_customer_funds_alone : Script ()
+test_issuer_cannot_move_customer_funds_alone = do
+  w <- world
+  let o = w.out
+  credit <- submit w.issuer do
+    exerciseCmd o.hqAccount Account_Credit with
+      amount = 50.0; supplyCid = o.supply; configCid = o.config; instructionId = "0x1"
+  submitMustFail (actAs w.issuer) do
+    exerciseCmd o.hqAccount Account_Debit with
+      holdingCids = [credit.holdingCid]; amount = 50.0
+      supplyCid = credit.supplyCid; configCid = o.config; instructionId = "0x2"
+
+-- | HQ custody wallet allocates to a branch onboarded after the initial setup.
+test_allocate_to_extra_branch : Script ()
+test_allocate_to_extra_branch = do
+  w <- world
+  let o = w.out
+  west <- allocateParty "DemoBranchWest"
+  (westAccount, westKyc) <- onboardBranch BranchInput with
+    issuer = w.issuer; regulator = w.regulator; symbol = "TWDTD"; branch = west
+  credit <- submit w.issuer do
+    exerciseCmd o.hqAccount Account_Credit with
+      amount = 300.0; supplyCid = o.supply; configCid = o.config; instructionId = "0xmint-west"
+  submit (actAs [w.hq, west] <> readAs [w.issuer]) do
+    exerciseCmd o.hqAccount Account_TransferTo with
+      recipient = west; recipientAccountCid = westAccount; kycCid = westKyc
+      holdingCids = [credit.holdingCid]; amount = 120.0; instructionId = "0xalloc-west"
+  bWest <- balanceOf west
+  bHq <- balanceOf w.hq
+  assertMsg "West branch holds 120" (bWest == 120.0)
+  assertMsg "HQ keeps 180" (bHq == 180.0)

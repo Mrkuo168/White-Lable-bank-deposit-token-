@@ -1,0 +1,370 @@
+import { createServer, IncomingMessage, ServerResponse } from "node:http";
+import { readFileSync, readdirSync } from "node:fs";
+import { extname, join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { App, createApp } from "./app.js";
+import { AuditFilter, AuditResult, toCsv } from "./audit/auditLog.js";
+import { Session } from "./auth/authService.js";
+import { Entitlement, ROLE_LABEL } from "./auth/roles.js";
+import { loadConfig } from "./config.js";
+import { REQUEST_LABEL, RequestStatus } from "./domain/operations.js";
+import { HttpError } from "./util.js";
+
+const WEB_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "web");
+const MIME: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+};
+const MAX_BODY = 16 * 1024;
+
+interface Ctx {
+  req: IncomingMessage;
+  res: ServerResponse;
+  url: URL;
+  ip: string;
+  session?: Session;
+  body?: any;
+}
+
+/** Loads web/ once at startup: only these files are ever served (no path traversal). */
+function loadStatic(): Map<string, { body: Buffer; type: string }> {
+  const files = new Map<string, { body: Buffer; type: string }>();
+  for (const name of readdirSync(WEB_DIR)) {
+    const type = MIME[extname(name)];
+    if (type) files.set("/" + name, { body: readFileSync(join(WEB_DIR, name)), type });
+  }
+  return files;
+}
+
+function securityHeaders(res: ServerResponse, secure: boolean) {
+  res.setHeader(
+    "Content-Security-Policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+  );
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()");
+  res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
+  res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
+  if (secure) res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+}
+
+function json(res: ServerResponse, status: number, body: unknown) {
+  res.statusCode = status;
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
+  res.setHeader("Cache-Control", "no-store");
+  res.end(JSON.stringify(body, (_k, v) => (typeof v === "bigint" ? v.toString() : v)));
+}
+
+async function readBody(req: IncomingMessage): Promise<any> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += (chunk as Buffer).length;
+    if (size > MAX_BODY) throw new HttpError(413, "TOO_LARGE", "請求內容過大");
+    chunks.push(chunk as Buffer);
+  }
+  if (!size) return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    throw new HttpError(400, "BAD_JSON", "JSON 格式錯誤");
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new HttpError(400, "BAD_JSON", "請求內容須為 JSON 物件");
+  return parsed;
+}
+
+function parseCookies(header: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const part of (header ?? "").split(";")) {
+    const i = part.indexOf("=");
+    if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+  }
+  return out;
+}
+
+/** Fixed-window limiter per key (login endpoints). */
+class RateLimiter {
+  private readonly hits = new Map<string, { n: number; reset: number }>();
+  constructor(private readonly max: number, private readonly windowMs: number) {}
+  allow(key: string): boolean {
+    const now = Date.now();
+    const h = this.hits.get(key);
+    if (!h || h.reset < now) {
+      this.hits.set(key, { n: 1, reset: now + this.windowMs });
+      if (this.hits.size > 10_000) for (const [k, v] of this.hits) if (v.reset < now) this.hits.delete(k);
+      return true;
+    }
+    h.n += 1;
+    return h.n <= this.max;
+  }
+}
+
+export function buildHandler(app: App) {
+  const files = loadStatic();
+  const cfg = app.config;
+  const cookieName = cfg.cookieSecure ? "__Host-sid" : "sid";
+  const loginLimiter = new RateLimiter(30, 60_000);
+
+  const setSessionCookie = (res: ServerResponse, value: string, maxAgeSec: number) => {
+    const attrs = [`${cookieName}=${value}`, "Path=/", "HttpOnly", "SameSite=Strict", `Max-Age=${maxAgeSec}`];
+    if (cfg.cookieSecure) attrs.push("Secure");
+    res.setHeader("Set-Cookie", attrs.join("; "));
+  };
+
+  const need = (ctx: Ctx, e?: Entitlement): Session => {
+    if (!ctx.session) throw new HttpError(401, "UNAUTHENTICATED", "請先登入（或已閒置逾時）");
+    if (e && !ctx.session.entitlements.includes(e)) {
+      app.audit.append({ actor: ctx.session.empId, actorName: ctx.session.name, role: ctx.session.role, action: "ACCESS_DENIED", result: "REFUSED", detail: `${ctx.url.pathname} 需要 ${e}`, ip: ctx.ip });
+      throw new HttpError(403, "FORBIDDEN", "您的 PAM 角色無此權限");
+    }
+    return ctx.session;
+  };
+
+  const actor = (s: Session, ip: string) => ({ empId: s.empId, name: s.name, role: s.role, entitlements: s.entitlements, ip });
+
+  const publicSession = (s: Session) => ({
+    empId: s.empId, name: s.name, unit: s.unit, title: s.title, role: s.role, roleLabel: s.roleLabel,
+    entitlements: s.entitlements, groups: s.groups, expiresAt: s.expiresAt, jitReason: s.jitReason,
+    idleTimeoutMs: app.auth.cfg.idleTimeoutMs,
+  });
+
+  type Handler = (ctx: Ctx, params: string[]) => Promise<unknown> | unknown;
+  const routes: Array<[string, RegExp, Handler]> = [];
+  const route = (method: string, pattern: string, h: Handler) =>
+    routes.push([method, new RegExp("^" + pattern.replace(/:[a-z]+/g, "([A-Za-z0-9-]+)") + "$"), h]);
+
+  // --- public ---------------------------------------------------------------
+  route("GET", "/api/health", () => ({ ok: true }));
+
+  route("GET", "/api/config", () => ({
+    demoMode: cfg.demoMode,
+    pamProvider: app.pam.name,
+    groupPrefix: cfg.pam.groupPrefix,
+    roles: ROLE_LABEL,
+    demoStaff: cfg.demoMode && "all" in app.pam ? (app.pam as any).all().map((e: any) => ({ empId: e.empId, name: e.name, unit: e.unit, title: e.title, status: e.status, groups: e.groups })) : [],
+  }));
+
+  route("POST", "/api/auth/login", async (ctx) => {
+    const b = ctx.body;
+    return app.auth.login(b.method, String(b.empId ?? ""), String(b.secret ?? ""), ctx.ip);
+  });
+
+  route("POST", "/api/auth/otp", async (ctx) => {
+    const r = await app.auth.verifyOtp(String(ctx.body.ticket ?? ""), String(ctx.body.code ?? ""), ctx.ip);
+    if (r.session) setSessionCookie(ctx.res, r.session.id, Math.floor(app.auth.cfg.idleTimeoutMs / 1000) * 8);
+    return { pam: r.pam, decision: r.decision, ticket: r.ticket, session: r.session ? publicSession(r.session) : undefined };
+  });
+
+  route("POST", "/api/auth/jit", async (ctx) => {
+    const s = app.auth.requestJit(String(ctx.body.ticket ?? ""), String(ctx.body.reason ?? ""), Number(ctx.body.minutes), ctx.ip);
+    setSessionCookie(ctx.res, s.id, Math.floor((s.expiresAt! - Date.now()) / 1000));
+    return { session: publicSession(s) };
+  });
+
+  route("POST", "/api/auth/logout", (ctx) => {
+    app.auth.logout(ctx.session?.id, ctx.ip);
+    setSessionCookie(ctx.res, "", 0);
+    return { ok: true };
+  });
+
+  /** Demo only: reveals the current OTP for a pending login, standing in for the phone push. */
+  route("POST", "/api/demo/otp", (ctx) => {
+    if (!cfg.demoMode) throw new HttpError(404, "NOT_FOUND", "Not found");
+    const empId = app.auth.ticketEmp(String(ctx.body.ticket ?? ""));
+    return { code: app.otp.current(empId) };
+  });
+
+  route("POST", "/api/demo/step-up-otp", (ctx) => {
+    if (!cfg.demoMode) throw new HttpError(404, "NOT_FOUND", "Not found");
+    const s = need(ctx, "APPROVE");
+    return { code: app.otp.current(s.empId) };
+  });
+
+  // --- authenticated ----------------------------------------------------------
+  route("GET", "/api/me", (ctx) => ({ session: ctx.session ? publicSession(ctx.session) : null }));
+
+  route("GET", "/api/overview", async (ctx) => {
+    need(ctx, "CUSTODY_VIEW");
+    const rec = await app.ops.reconcile();
+    const statuses = await Promise.all(app.router.chains().map((c) => app.router.route(c).adapter.status()));
+    return {
+      reconciliation: rec,
+      core: app.core.snapshot(),
+      intakePaused: app.ops.intakePaused,
+      pauseReason: app.ops.pauseReason,
+      chains: statuses,
+      wallets: await app.ops.walletBalances(),
+      pendingCount: app.ops.list({ status: "PENDING_APPROVAL" }).length,
+      recent: app.ops.list().slice(0, 8),
+      limits: app.ops.limits,
+    };
+  });
+
+  route("GET", "/api/requests", (ctx) => {
+    const s = need(ctx);
+    if (!s.entitlements.some((e) => e.startsWith("REQUEST_") || e === "APPROVE" || e === "AUDIT_READ")) throw new HttpError(403, "FORBIDDEN", "您的 PAM 角色無此權限");
+    const status = ctx.url.searchParams.get("status") as RequestStatus | null;
+    const mine = ctx.url.searchParams.get("mine") === "1";
+    return { requests: app.ops.list({ status: status ?? undefined, makerEmp: mine ? s.empId : undefined }), labels: REQUEST_LABEL };
+  });
+
+  route("POST", "/api/requests/precheck", async (ctx) => {
+    const s = need(ctx);
+    const input = app.ops.normalize(ctx.body);
+    return { checks: await app.ops.precheck(input, actor(s, ctx.ip)) };
+  });
+
+  route("POST", "/api/requests", async (ctx) => {
+    const s = need(ctx);
+    return { request: await app.ops.create(actor(s, ctx.ip), ctx.body) };
+  });
+
+  route("POST", "/api/requests/:id/approve", async (ctx, [id]) => {
+    const s = need(ctx, "APPROVE");
+    const ok = app.auth.verifyStepUp(s, String(ctx.body.otp ?? ""));
+    return { request: await app.ops.approve(actor(s, ctx.ip), id, ok) };
+  });
+
+  route("POST", "/api/requests/:id/reject", async (ctx, [id]) => {
+    const s = need(ctx, "APPROVE");
+    return { request: await app.ops.reject(actor(s, ctx.ip), id, String(ctx.body.reason ?? "")) };
+  });
+
+  route("POST", "/api/requests/:id/cancel", async (ctx, [id]) => {
+    const s = need(ctx);
+    return { request: await app.ops.cancel(actor(s, ctx.ip), id) };
+  });
+
+  const auditFilter = (u: URL): AuditFilter => ({
+    actor: u.searchParams.get("actor") || undefined,
+    action: u.searchParams.get("action") || undefined,
+    result: (u.searchParams.get("result") as AuditResult) || undefined,
+    from: u.searchParams.get("from") || undefined,
+    to: u.searchParams.get("to") || undefined,
+    q: u.searchParams.get("q")?.slice(0, 100) || undefined,
+  });
+
+  route("GET", "/api/audit", (ctx) => {
+    const s = need(ctx, "AUDIT_READ");
+    const filter = auditFilter(ctx.url);
+    const entries = app.audit.list(filter);
+    app.audit.append({ actor: s.empId, actorName: s.name, role: s.role, action: "AUDIT_VIEW", result: "INFO", detail: `查詢 ${entries.length} 筆；條件 ${JSON.stringify(filter)}`, ip: ctx.ip });
+    return { entries: entries.slice(-500).reverse(), total: entries.length, head: app.audit.head() };
+  });
+
+  route("GET", "/api/audit/verify", (ctx) => {
+    const s = need(ctx, "AUDIT_READ");
+    const v = app.audit.verify();
+    app.audit.append({ actor: s.empId, actorName: s.name, role: s.role, action: "AUDIT_VERIFY", result: v.ok ? "SUCCESS" : "ALERT", detail: v.ok ? `雜湊鏈完整，共 ${v.checked} 筆` : `雜湊鏈於第 ${v.brokenAt} 筆斷裂`, ip: ctx.ip });
+    return v;
+  });
+
+  route("GET", "/api/audit/export.csv", (ctx) => {
+    const s = need(ctx, "AUDIT_EXPORT");
+    const filter = auditFilter(ctx.url);
+    const entries = app.audit.list(filter);
+    app.audit.append({ actor: s.empId, actorName: s.name, role: s.role, action: "AUDIT_EXPORT", result: "SUCCESS", detail: `匯出 ${entries.length} 筆 CSV；條件 ${JSON.stringify(filter)}`, ip: ctx.ip });
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "");
+    ctx.res.statusCode = 200;
+    ctx.res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    ctx.res.setHeader("Content-Disposition", `attachment; filename="audit-trail-${stamp}.csv"`);
+    ctx.res.setHeader("Cache-Control", "no-store");
+    ctx.res.end(toCsv(entries));
+    return undefined;
+  });
+
+  route("GET", "/api/system", async (ctx) => {
+    const s = need(ctx, "SYSTEM_VIEW");
+    app.audit.append({ actor: s.empId, actorName: s.name, role: s.role, action: "SYSTEM_VIEW", result: "INFO", detail: "檢視系統設定（JIT）", ip: ctx.ip });
+    const statuses = await Promise.all(app.router.chains().map((c) => app.router.route(c).adapter.status()));
+    return {
+      chains: statuses,
+      pam: { provider: app.pam.name, groupPrefix: cfg.pam.groupPrefix },
+      signer: { kind: app.signer.kind, address: app.signer.address() },
+      session: { idleTimeoutMin: app.auth.cfg.idleTimeoutMs / 60000, maxJitMin: app.auth.cfg.maxJitMinutes },
+      audit: { entries: app.audit.size(), head: app.audit.head() },
+      limits: app.ops.limits,
+      wallets: app.wallets.all(),
+      reconciliation: app.ops.lastReconciliation,
+    };
+  });
+
+  return async (req: IncomingMessage, res: ServerResponse) => {
+    securityHeaders(res, cfg.cookieSecure);
+    const url = new URL(req.url ?? "/", "http://localhost");
+    // Behind Cloud Run / a load balancer the client IP is appended on the right;
+    // anything further left is client-controlled, so count hops from the right.
+    const xff = String(req.headers["x-forwarded-for"] ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+    const fwd = cfg.trustProxyHops > 0 && xff.length >= cfg.trustProxyHops ? xff[xff.length - cfg.trustProxyHops] : "";
+    const ip = fwd || req.socket.remoteAddress || "";
+    try {
+      if (!url.pathname.startsWith("/api/")) {
+        if (req.method !== "GET" && req.method !== "HEAD") throw new HttpError(405, "METHOD", "Method not allowed");
+        const f = files.get(url.pathname === "/" ? "/index.html" : url.pathname);
+        if (!f) throw new HttpError(404, "NOT_FOUND", "Not found");
+        res.statusCode = 200;
+        res.setHeader("Content-Type", f.type);
+        res.setHeader("Cache-Control", f.type.startsWith("text/html") ? "no-store" : "public, max-age=300");
+        res.end(req.method === "HEAD" ? undefined : f.body);
+        return;
+      }
+      const ctx: Ctx = { req, res, url, ip };
+      ctx.session = app.auth.touch(parseCookies(req.headers.cookie)[cookieName]);
+      if (req.method === "POST") {
+        // CSRF: same-origin JSON only (SameSite=Strict cookie + custom header + Origin check).
+        if (!String(req.headers["content-type"] ?? "").startsWith("application/json") || req.headers["x-requested-with"] !== "fetch") {
+          throw new HttpError(403, "CSRF", "Request rejected");
+        }
+        const origin = req.headers.origin;
+        if (origin && new URL(origin).host !== req.headers.host) throw new HttpError(403, "CSRF", "Cross-origin request rejected");
+        if (url.pathname.startsWith("/api/auth/") && !loginLimiter.allow(ip)) throw new HttpError(429, "RATE_LIMIT", "嘗試次數過多，請稍後再試");
+        ctx.body = await readBody(req);
+      }
+      for (const [method, re, handler] of routes) {
+        const m = re.exec(url.pathname);
+        if (m && method === req.method) {
+          const out = await handler(ctx, m.slice(1));
+          if (out !== undefined) json(res, 200, out);
+          return;
+        }
+      }
+      throw new HttpError(404, "NOT_FOUND", "Not found");
+    } catch (err) {
+      if (err instanceof HttpError) {
+        json(res, err.status, { error: err.code, message: err.message, ...(err.details ? { details: err.details } : {}) });
+      } else {
+        console.error(new Date().toISOString(), req.method, url.pathname, err);
+        json(res, 500, { error: "INTERNAL", message: "系統錯誤，請聯絡管理員" });
+      }
+    }
+  };
+}
+
+async function main() {
+  const config = loadConfig();
+  const app = await createApp(config);
+  const server = createServer(buildHandler(app));
+  server.headersTimeout = 15_000;
+  server.requestTimeout = 30_000;
+  const timer = setInterval(() => app.ops.watch().catch((e) => console.error("watcher", e)), 3000);
+  timer.unref();
+  server.listen(config.port, config.host, () => {
+    console.log(`Demo Bank TWD-TD console on http://${config.host}:${config.port} (DEMO_MODE=${config.demoMode})`);
+  });
+  const stop = () => server.close(() => process.exit(0));
+  process.on("SIGTERM", stop);
+  process.on("SIGINT", stop);
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  main().catch((e) => {
+    console.error(e);
+    process.exit(1);
+  });
+}
