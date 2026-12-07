@@ -31,6 +31,11 @@ val east      = participant1.parties.enable("DemoBranchEast")
 val west      = participant1.parties.enable("DemoBranchWest")
 val north     = participant1.parties.enable("DemoBranchNorth")
 val regulator = participant1.parties.enable("Regulator")
+// Co-signs IssuerConfig, SupplyState, Accounts and Holdings. Deliberately NOT
+// granted to the relayer user below: the relayer must not be able to raise the
+// cap, reset supply or create holdings outside Account_Credit. In production
+// host it on a separate participant (or user) operated by risk control.
+val risk      = participant1.parties.enable("RiskControl")
 
 participant1.ledger_api.users.create(
   id = "demo-bank-relayer",
@@ -45,13 +50,13 @@ def write(path: String, body: String): Unit =
 def p(x: com.digitalasset.canton.topology.PartyId): String = x.toProtoPrimitive
 
 write("parties.json",
-  s"""{"issuer":"${p(issuer)}","HQ":"${p(hq)}","BR-EAST":"${p(east)}","BR-WEST":"${p(west)}","BR-NORTH":"${p(north)}","regulator":"${p(regulator)}"}""")
+  s"""{"issuer":"${p(issuer)}","HQ":"${p(hq)}","BR-EAST":"${p(east)}","BR-WEST":"${p(west)}","BR-NORTH":"${p(north)}","regulator":"${p(regulator)}","riskControl":"${p(risk)}"}""")
 
 write("setup-input.json",
-  s"""{"issuer":"${p(issuer)}","hq":"${p(hq)}","branch":"${p(east)}","regulator":"${p(regulator)}","symbol":"TWDTD","currency":"TWD","supplyCap":"10000000000.0","collateralAccountRef":"DEMO-RESERVE-001"}""")
+  s"""{"issuer":"${p(issuer)}","hq":"${p(hq)}","branch":"${p(east)}","regulator":"${p(regulator)}","riskControl":"${p(risk)}","symbol":"TWDTD","currency":"TWD","supplyCap":"10000000000.0","collateralAccountRef":"DEMO-RESERVE-001"}""")
 
 for ((name, party) <- Seq("west" -> west, "north" -> north))
   write(s"branch-$name.json",
-    s"""{"issuer":"${p(issuer)}","regulator":"${p(regulator)}","symbol":"TWDTD","branch":"${p(party)}"}""")
+    s"""{"issuer":"${p(issuer)}","riskControl":"${p(risk)}","regulator":"${p(regulator)}","symbol":"TWDTD","branch":"${p(party)}"}""")
 
 println("LocalNet ready: parties.json, setup-input.json and branch-*.json written")

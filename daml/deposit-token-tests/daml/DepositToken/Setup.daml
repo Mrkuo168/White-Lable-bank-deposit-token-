@@ -9,6 +9,7 @@ import DepositToken.Core
 -- bank's participant node.
 data SetupInput = SetupInput with
     issuer               : Party
+    riskControl          : Party  -- ^ co-signs issuance controls; never granted to the relayer
     hq                   : Party
     branch               : Party
     regulator            : Party
@@ -29,13 +30,14 @@ data SetupOutput = SetupOutput with
 
 setup : SetupInput -> Script SetupOutput
 setup i = do
-  config <- submit i.issuer do
+  let bank = actAs [i.issuer, i.riskControl]
+  config <- submit bank do
     createCmd IssuerConfig with
-      issuer = i.issuer; regulator = i.regulator; symbol = i.symbol; currency = i.currency
+      issuer = i.issuer; riskControl = i.riskControl; regulator = i.regulator; symbol = i.symbol; currency = i.currency
       supplyCap = i.supplyCap; collateralAccountRef = i.collateralAccountRef
-  supply <- submit i.issuer do
+  supply <- submit bank do
     createCmd SupplyState with
-      issuer = i.issuer; regulator = i.regulator; symbol = i.symbol; totalSupply = 0.0
+      issuer = i.issuer; riskControl = i.riskControl; regulator = i.regulator; symbol = i.symbol; totalSupply = 0.0
   hqAccount <- onboard i i.hq
   branchAccount <- onboard i i.branch
   hqKyc <- submit i.issuer do createCmd KycApproval with issuer = i.issuer; subject = i.hq
@@ -44,24 +46,25 @@ setup i = do
 
 onboard : SetupInput -> Party -> Script (ContractId Account)
 onboard i owner = do
-  proposal <- submit i.issuer do
-    createCmd AccountProposal with issuer = i.issuer; owner; regulator = i.regulator; symbol = i.symbol
+  proposal <- submit (actAs [i.issuer, i.riskControl]) do
+    createCmd AccountProposal with issuer = i.issuer; riskControl = i.riskControl; owner; regulator = i.regulator; symbol = i.symbol
   submit owner do exerciseCmd proposal AccountProposal_Accept
 
 -- | Onboards one more branch custody wallet (Account + KYC) after `setup`.
 -- LocalNet runs it once per extra branch party.
 data BranchInput = BranchInput with
-    issuer    : Party
-    regulator : Party
+    issuer      : Party
+    riskControl : Party
+    regulator   : Party
     symbol    : Text
     branch    : Party
   deriving (Eq, Show)
 
 onboardBranch : BranchInput -> Script (ContractId Account, ContractId KycApproval)
 onboardBranch b = do
-  proposal <- submit b.issuer do
+  proposal <- submit (actAs [b.issuer, b.riskControl]) do
     createCmd AccountProposal with
-      issuer = b.issuer; owner = b.branch; regulator = b.regulator; symbol = b.symbol
+      issuer = b.issuer; riskControl = b.riskControl; owner = b.branch; regulator = b.regulator; symbol = b.symbol
   account <- submit b.branch do exerciseCmd proposal AccountProposal_Accept
   kyc <- submit b.issuer do createCmd KycApproval with issuer = b.issuer; subject = b.branch
   pure (account, kyc)
