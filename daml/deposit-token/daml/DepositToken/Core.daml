@@ -51,7 +51,10 @@ template SupplyState
       with
         delta     : Decimal
         configCid : ContractId IssuerConfig
-      controller issuer
+      -- Both parties control it, so the relayer cannot call it directly (e.g. a
+      -- negative delta to make room under the cap). Account_Credit and
+      -- Account_Debit carry riskControl's authority as an Account signatory.
+      controller issuer, riskControl
       do
         config <- fetch configCid
         assertMsg "config issuer mismatch" (config.issuer == issuer)
