@@ -58,7 +58,7 @@ IAP_MEMBERS="user:reviewer1@example.com,group:twdtd-reviewers@example.com" \
 2. 建立 Artifact Registry Docker repository `twdtd`。
 3. 建立執行身分 `twdtd-demo-run@…`，**不授予任何專案層級角色**，只對兩個 secret 有 `secretAccessor`。
 4. 在 Secret Manager 產生 `twdtd-otp-seed` 與 `twdtd-demo-signer-key`（只存在 `asia-east1`，不輸出到終端機）。
-5. 以 Cloud Build 建置映像（多階段建置，執行層為 `gcr.io/distroless/nodejs22-debian12:nonroot`）。
+5. 以 Cloud Build 建置映像（多階段建置，執行層為 `gcr.io/distroless/nodejs22-debian13:nonroot`）。
 6. 部署 Cloud Run：`--no-allow-unauthenticated --iap`，`min/max-instances=1`，環境變數 `DEMO_MODE=true`、`COOKIE_SECURE=true`、`TRUST_PROXY_HOPS=1`。
 7. 授權 IAP 服務代理呼叫服務，並把 `IAP_MEMBERS` 加入 `roles/iap.httpsResourceAccessor`。
 

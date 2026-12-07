@@ -26,6 +26,7 @@
 | F6 | 低 | 依賴弱點（見上） | 已升級／覆寫 |
 | F7 | 高 | CI 第三方動作以可移動的 tag 引用；`trivy-action` 曾於 2026-03 遭劫持 tag（CVE-2026-33634） | 全部動作改以 40 字元 commit SHA 鎖定；Trivy 固定為廠商公告安全版 v0.69.3 |
 | F8 | 低 | Daml SDK 安裝採 `curl \| sh` | 改為先下載再執行 |
+| F9 | 高 | Trivy 掃出執行映像 `distroless/nodejs22-debian12` 的 libssl3 有 1 CRITICAL、6 HIGH（該映像已停止更新） | 改用持續更新的 `distroless/nodejs22-debian13:nonroot` |
 
 ## 3. 控制項對照（OWASP ASVS 4.0 摘要）
 
