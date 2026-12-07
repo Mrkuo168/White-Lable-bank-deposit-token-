@@ -1,0 +1,46 @@
+# Live ledgers on the bank network (Phase 2 template; fill in addresses).
+# Requires: Canton participant + private synchronizer, Besu RPC, vendor PAM.
+# DEMO_MODE stays true until a production IdentityProvider is wired (the
+# server refuses to start otherwise), see docs/ONPREM-RKE2.md.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+  - egress.yaml
+images:
+  - name: registry.example.internal/twdtd/console
+    newName: harbor.bank.internal/twdtd/console
+    newTag: "0.1.0"
+configMapGenerator:
+  - name: twdtd-console
+    behavior: merge
+    literals:
+      - CANTON_MODE=live
+      - CANTON_LEDGER_URL=https://canton-participant.twdtd-ledger.svc:7575
+      - CANTON_USER_ID=demo-bank-relayer
+      - CANTON_PARTIES_FILE=/etc/twdtd/parties.json
+      - BESU_MODE=live
+      - BESU_RPC_URL=https://besu-rpc.twdtd-ledger.svc:8545
+      - BESU_SETTLEMENT_CONTRACT=0x0000000000000000000000000000000000000000
+      - BESU_TOKEN_ADDRESS=0x0000000000000000000000000000000000000000
+      - BESU_WALLETS_FILE=/etc/twdtd/wallets-besu.json
+      - PAM_PROVIDER=http
+      - PAM_BASE_URL=https://pam.bank.internal/api/v1
+patches:
+  - target: { kind: Deployment, name: twdtd-console }
+    patch: |-
+      - op: add
+        path: /spec/template/spec/volumes/-
+        value: { name: ledger-ids, configMap: { name: twdtd-ledger-ids } }
+      - op: add
+        path: /spec/template/spec/containers/0/volumeMounts/-
+        value: { name: ledger-ids, mountPath: /etc/twdtd, readOnly: true }
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: { name: PAM_TOKEN, valueFrom: { secretKeyRef: { name: twdtd-console, key: PAM_TOKEN } } }
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: { name: CANTON_TOKEN, valueFrom: { secretKeyRef: { name: twdtd-console, key: CANTON_TOKEN } } }
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: { name: BESU_RELAYER_KEY, valueFrom: { secretKeyRef: { name: twdtd-console, key: BESU_RELAYER_KEY } } }
