@@ -98,3 +98,27 @@ jobs:
           severity: CRITICAL,HIGH
           ignore-unfixed: true
           exit-code: "1"
+
+  k8s:
+    name: RKE2 manifests (kustomize build + policy checks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # kubectl is preinstalled on GitHub-hosted Ubuntu runners.
+      - name: Render overlays
+        run: |
+          for o in demo live; do
+            kubectl kustomize "deploy/rke2/overlays/$o" > "/tmp/$o.yaml"
+            echo "$o: $(grep -c '^kind:' /tmp/$o.yaml) objects"
+          done
+      - name: Hardening checks
+        run: |
+          for f in /tmp/demo.yaml /tmp/live.yaml; do
+            grep -q 'readOnlyRootFilesystem: true' "$f"
+            grep -q 'allowPrivilegeEscalation: false' "$f"
+            grep -q 'runAsNonRoot: true' "$f"
+            grep -q 'pod-security.kubernetes.io/enforce: restricted' "$f"
+            grep -q 'kind: NetworkPolicy' "$f"
+            grep -q 'replicas: 1' "$f"
+            if grep -q 'kind: Secret' "$f"; then echo "Secret must not be rendered from Git"; exit 1; fi
+          done

@@ -1,0 +1,24 @@
+# Egress allow-list for live mode. Replace the CIDRs with the bank's addresses.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: console-ledgers
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: twdtd-console
+  policyTypes: [Egress]
+  egress:
+    # Canton participant and Besu RPC running in the twdtd-ledger namespace
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: twdtd-ledger
+      ports:
+        - { port: 7575, protocol: TCP }
+        - { port: 8545, protocol: TCP }
+    # PAM and core banking on the bank network (example CIDR)
+    - to:
+        - ipBlock: { cidr: 10.20.0.0/24 }
+      ports:
+        - { port: 443, protocol: TCP }

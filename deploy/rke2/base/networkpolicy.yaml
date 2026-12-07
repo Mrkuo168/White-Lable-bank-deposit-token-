@@ -1,0 +1,45 @@
+# Default deny, then allow only: ingress from the RKE2 ingress controller
+# (kube-system) and egress to cluster DNS. Live overlays add egress rules for
+# PAM, core banking, Besu RPC and the Canton participant.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: console-from-ingress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: twdtd-console
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - port: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: console-dns
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: twdtd-console
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - { port: 53, protocol: UDP }
+        - { port: 53, protocol: TCP }
