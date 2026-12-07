@@ -4,12 +4,14 @@ import Daml.Script
 import DepositToken.Compliance
 import DepositToken.Core
 import DepositToken.Setup
+import DepositToken.Types
 
 data World = World with
     issuer    : Party
     hq        : Party
     branch        : Party
     regulator : Party
+    risk      : Party
     out       : SetupOutput
 
 world : Script World
@@ -18,11 +20,12 @@ world = do
   hq <- allocateParty "DemoHQ"
   branch <- allocateParty "DemoBranchEast"
   regulator <- allocateParty "Regulator"
+  risk <- allocateParty "RiskControl"
   out <- setup SetupInput with
-    issuer; hq; branch; regulator
+    issuer; hq; branch; regulator; riskControl = risk
     symbol = "TWDTD"; currency = "TWD"; supplyCap = 1000.0
     collateralAccountRef = "DEMO-RESERVE-001"
-  pure World with issuer; hq; branch; regulator; out
+  pure World with issuer; hq; branch; regulator; risk; out
 
 balanceOf : Party -> Script Decimal
 balanceOf owner = do
@@ -140,7 +143,7 @@ test_allocate_to_extra_branch = do
   let o = w.out
   west <- allocateParty "DemoBranchWest"
   (westAccount, westKyc) <- onboardBranch BranchInput with
-    issuer = w.issuer; regulator = w.regulator; symbol = "TWDTD"; branch = west
+    issuer = w.issuer; riskControl = w.risk; regulator = w.regulator; symbol = "TWDTD"; branch = west
   credit <- submit w.issuer do
     exerciseCmd o.hqAccount Account_Credit with
       amount = 300.0; supplyCid = o.supply; configCid = o.config; instructionId = "0xmint-west"
@@ -162,7 +165,7 @@ test_burn_allowed_when_cap_lowered = do
   credit <- submit w.issuer do
     exerciseCmd o.hqAccount Account_Credit with
       amount = 500.0; supplyCid = o.supply; configCid = o.config; instructionId = "0x1"
-  lowered <- submit w.issuer do exerciseCmd o.config IssuerConfig_SetCap with newCap = 100.0
+  lowered <- submit (actAs [w.issuer, w.risk]) do exerciseCmd o.config IssuerConfig_SetCap with newCap = 100.0
   submitMustFail w.issuer do
     exerciseCmd o.hqAccount Account_Credit with
       amount = 1.0; supplyCid = credit.supplyCid; configCid = lowered; instructionId = "0x2"
@@ -174,3 +177,37 @@ test_burn_allowed_when_cap_lowered = do
   case mSupply of
     None -> abort "supply state missing"
     Some supply -> assertMsg "supply is 450" (supply.totalSupply == 450.0)
+
+-- | M-3: the relayer holds actAs for the issuer and the account owners, but not
+-- for risk control. It must not be able to issue value outside Account_Credit.
+test_relayer_cannot_bypass_supply_cap : Script ()
+test_relayer_cannot_bypass_supply_cap = do
+  w <- world
+  let o = w.out
+  let relayer = actAs [w.issuer, w.hq, w.branch]
+  -- a holding created directly, skipping SupplyState
+  submitMustFail relayer do
+    createCmd Holding with
+      issuer = w.issuer; riskControl = w.risk; owner = w.hq; regulator = w.regulator
+      symbol = "X"; amount = 1.0; locker = w.hq
+  -- a fresh SupplyState at zero, or a config with a higher cap
+  submitMustFail relayer do
+    createCmd SupplyState with
+      issuer = w.issuer; riskControl = w.risk; regulator = w.regulator; symbol = "X"; totalSupply = 0.0
+  submitMustFail relayer do
+    exerciseCmd o.config IssuerConfig_SetCap with newCap = 1000000.0
+  -- shrinking the recorded supply directly to make room under the cap
+  credit <- submit w.issuer do
+    exerciseCmd o.hqAccount Account_Credit with
+      amount = 900.0; supplyCid = o.supply; configCid = o.config; instructionId = "0xm3"
+  submitMustFail relayer do
+    exerciseCmd credit.supplyCid SupplyState_Adjust with delta = negate 900.0; configCid = o.config
+  -- a forged settlement receipt (would let the watcher confirm a burn that never happened)
+  submitMustFail relayer do
+    createCmd SettlementReceipt with
+      issuer = w.issuer; riskControl = w.risk; regulator = w.regulator; instructionId = "0xfake"
+      intent = BurnOnly; symbol = "X"; amount = 1.0; fromParty = Some w.hq; toParty = None
+  -- the cap still holds: 900 issued, 200 more is refused
+  submitMustFail w.issuer do
+    exerciseCmd o.hqAccount Account_Credit with
+      amount = 200.0; supplyCid = credit.supplyCid; configCid = o.config; instructionId = "0xm3b"

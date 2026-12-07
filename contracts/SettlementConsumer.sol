@@ -67,6 +67,8 @@ contract SettlementConsumer {
     KeyRegistry public immutable KEY_REGISTRY;
     address public admin;
     address public pendingAdmin;
+    /// May pause immediately in an emergency; cannot unpause or change settings.
+    address public guardian;
     address public forwarder;
     bool public paused;
     mapping(address => bool) public allowlistedRelayers;
@@ -88,6 +90,7 @@ contract SettlementConsumer {
     event AdminUpdated(address indexed oldAdmin, address indexed newAdmin);
     event RelayerUpdated(address indexed relayer, bool allowed);
     event AdminTransferStarted(address indexed currentAdmin, address indexed pendingAdmin);
+    event GuardianUpdated(address indexed oldGuardian, address indexed newGuardian);
     event Paused(address indexed by);
     event Unpaused(address indexed by);
     event AssetSupplyCapSet(address indexed asset, uint256 cap);
@@ -106,9 +109,11 @@ contract SettlementConsumer {
         require(forwarderAddress != address(0), "FORWARDER_ZERO");
         KEY_REGISTRY = KeyRegistry(registry);
         admin = msg.sender;
+        guardian = msg.sender;
         forwarder = forwarderAddress;
         allowlistedRelayers[forwarderAddress] = true;
         emit AdminUpdated(address(0), msg.sender);
+        emit GuardianUpdated(address(0), msg.sender);
         emit ForwarderUpdated(address(0), forwarderAddress);
         emit RelayerUpdated(forwarderAddress, true);
     }
@@ -167,8 +172,16 @@ contract SettlementConsumer {
         emit AdminUpdated(oldAdmin, msg.sender);
     }
 
-    /// Emergency stop for all settlement (mint, transfer and redeem).
-    function pause() external onlyAdmin {
+    function setGuardian(address newGuardian) external onlyAdmin {
+        require(newGuardian != address(0), "GUARDIAN_ZERO");
+        emit GuardianUpdated(guardian, newGuardian);
+        guardian = newGuardian;
+    }
+
+    /// Emergency stop for all settlement (mint, transfer and redeem). The guardian
+    /// can pause at once; only the (timelocked) admin can unpause.
+    function pause() external {
+        require(msg.sender == admin || msg.sender == guardian, "PAUSE_UNAUTHORIZED");
         paused = true;
         emit Paused(msg.sender);
     }

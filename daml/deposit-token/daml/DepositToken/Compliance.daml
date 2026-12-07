@@ -19,6 +19,7 @@ template KycApproval
 template AuditEvent
   with
     issuer        : Party
+    riskControl   : Party  -- ^ co-signer: the relayer (issuer) cannot forge audit events
     regulator     : Party
     kind          : AuditKind
     symbol        : Text
@@ -26,7 +27,7 @@ template AuditEvent
     subject       : Party
     instructionId : Text  -- ^ CSI instructionId ("" for actions outside the platform)
   where
-    signatory issuer
+    signatory issuer, riskControl
     observer  regulator
     ensure amount > 0.0
 
@@ -36,6 +37,7 @@ template AuditEvent
 template SettlementReceipt
   with
     issuer        : Party
+    riskControl   : Party  -- ^ co-signer: a receipt cannot be forged to fake a settlement
     regulator     : Party
     instructionId : Text
     intent        : SettlementIntent
@@ -44,6 +46,6 @@ template SettlementReceipt
     fromParty     : Optional Party
     toParty       : Optional Party
   where
-    signatory issuer
+    signatory issuer, riskControl
     observer  regulator
     ensure instructionId /= "" && amount > 0.0

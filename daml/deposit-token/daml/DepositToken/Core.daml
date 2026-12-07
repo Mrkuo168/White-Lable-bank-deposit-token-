@@ -5,22 +5,32 @@ import DepositToken.Compliance
 
 -- | Issuer configuration. `supplyCap` should track the TWD deposit liability held in the
 -- segregated collateral account, so the ledger itself enforces full backing.
+-- M-3: issuance controls are co-signed by a risk-control party that the
+-- settlement relayer cannot act as. The relayer holds actAs for the issuer
+-- (and, with node-hosted parties, for the account owners), so without a
+-- second signatory it could create a fresh IssuerConfig with a higher cap, a
+-- second SupplyState starting at zero, or a Holding directly, and so issue
+-- tokens with no deposit liability behind them. With riskControl on every
+-- template that carries value, new value only comes from Account_Credit,
+-- which always goes through SupplyState_Adjust and the cap.
 template IssuerConfig
   with
     issuer               : Party
+    riskControl          : Party
     regulator            : Party
     symbol               : Text
     currency             : Text
     supplyCap            : Decimal
     collateralAccountRef : Text
   where
-    signatory issuer
+    signatory issuer, riskControl
     observer  regulator
-    ensure supplyCap > 0.0 && symbol /= "" && currency /= ""
+    ensure supplyCap > 0.0 && symbol /= "" && currency /= "" && issuer /= riskControl
 
+    -- Changing the cap needs both the issuer and risk control.
     choice IssuerConfig_SetCap : ContractId IssuerConfig
       with newCap : Decimal
-      controller issuer
+      controller issuer, riskControl
       do
         assertMsg "cap must be positive" (newCap > 0.0)
         create this with supplyCap = newCap
@@ -28,11 +38,12 @@ template IssuerConfig
 template SupplyState
   with
     issuer      : Party
+    riskControl : Party
     regulator   : Party
     symbol      : Text
     totalSupply : Decimal
   where
-    signatory issuer
+    signatory issuer, riskControl
     observer  regulator
     ensure totalSupply >= 0.0
 
@@ -40,11 +51,15 @@ template SupplyState
       with
         delta     : Decimal
         configCid : ContractId IssuerConfig
-      controller issuer
+      -- Both parties control it, so the relayer cannot call it directly (e.g. a
+      -- negative delta to make room under the cap). Account_Credit and
+      -- Account_Debit carry riskControl's authority as an Account signatory.
+      controller issuer, riskControl
       do
         config <- fetch configCid
         assertMsg "config issuer mismatch" (config.issuer == issuer)
         assertMsg "config symbol mismatch" (config.symbol == symbol)
+        assertMsg "config risk control mismatch" (config.riskControl == riskControl)
         let newTotal = totalSupply + delta
         assertMsg "supply cannot go negative" (newTotal >= 0.0)
         -- Only issuance is capped. If the cap is lowered below the outstanding
@@ -55,17 +70,19 @@ template SupplyState
 -- | Onboarding handshake, done once per account (not per mint).
 template AccountProposal
   with
-    issuer    : Party
-    owner     : Party
+    issuer      : Party
+    riskControl : Party
+    owner       : Party
     regulator : Party
     symbol    : Text
   where
-    signatory issuer
+    -- Onboarding an account is approved by risk control as well.
+    signatory issuer, riskControl
     observer  owner
 
     choice AccountProposal_Accept : ContractId Account
       controller owner
-      do create Account with issuer; owner; regulator; symbol
+      do create Account with issuer; riskControl; owner; regulator; symbol
 
     choice AccountProposal_Reject : ()
       controller owner
@@ -98,13 +115,15 @@ data DebitResult = DebitResult with
 -- settle each CSI intent in one atomic Canton transaction.
 template Account
   with
-    issuer    : Party
-    owner     : Party
-    regulator : Party
-    symbol    : Text
+    issuer      : Party
+    riskControl : Party
+    owner       : Party
+    regulator   : Party
+    symbol      : Text
   where
-    signatory issuer, owner
+    signatory issuer, owner, riskControl
     observer  regulator
+    ensure owner /= issuer && owner /= riskControl
 
     -- | CSI MINT_ONLY. Controller: issuer.
     nonconsuming choice Account_Credit : CreditResult
@@ -117,12 +136,12 @@ template Account
       do
         assertMsg "mint amount must be positive" (amount > 0.0)
         config <- fetch configCid
-        checkConfig config issuer symbol
+        checkConfig config issuer riskControl symbol
         newSupplyCid <- exercise supplyCid SupplyState_Adjust with delta = amount; configCid
-        holdingCid <- create Holding with issuer; owner; regulator; symbol; amount; locker = owner
-        audit issuer regulator AK_Mint symbol amount owner instructionId
+        holdingCid <- create Holding with issuer; riskControl; owner; regulator; symbol; amount; locker = owner
+        audit issuer riskControl regulator AK_Mint symbol amount owner instructionId
         receiptCid <- create SettlementReceipt with
-          issuer; regulator; instructionId; intent = MintOnly; symbol; amount
+          issuer; riskControl; regulator; instructionId; intent = MintOnly; symbol; amount
           fromParty = None; toParty = Some owner
         pure CreditResult with holdingCid; supplyCid = newSupplyCid; receiptCid
 
@@ -144,20 +163,21 @@ template Account
         assertMsg "cannot transfer to self" (recipient /= owner)
         recipientAccount <- fetch recipientAccountCid
         assertMsg "recipient account issuer mismatch" (recipientAccount.issuer == issuer)
+        assertMsg "recipient account risk control mismatch" (recipientAccount.riskControl == riskControl)
         assertMsg "recipient account owner mismatch" (recipientAccount.owner == recipient)
         assertMsg "recipient account symbol mismatch" (recipientAccount.symbol == symbol)
         assertMsg "recipient account regulator mismatch" (recipientAccount.regulator == regulator)
         kyc <- fetch kycCid
         assertMsg "KYC issuer mismatch"  (kyc.issuer  == issuer)
         assertMsg "KYC subject mismatch" (kyc.subject == recipient)
-        total <- consumeHoldings issuer owner symbol holdingCids
+        total <- consumeHoldings issuer riskControl owner symbol holdingCids
         assertMsg ("insufficient balance: " <> show total) (total >= amount)
-        changeCid <- createChange issuer owner regulator symbol (total - amount)
+        changeCid <- createChange issuer riskControl owner regulator symbol (total - amount)
         holdingCid <- create Holding with
-          issuer; owner = recipient; regulator; symbol; amount; locker = recipient
-        audit issuer regulator AK_Transfer symbol amount recipient instructionId
+          issuer; riskControl; owner = recipient; regulator; symbol; amount; locker = recipient
+        audit issuer riskControl regulator AK_Transfer symbol amount recipient instructionId
         receiptCid <- create SettlementReceipt with
-          issuer; regulator; instructionId; intent = BurnAndMint; symbol; amount
+          issuer; riskControl; regulator; instructionId; intent = BurnAndMint; symbol; amount
           fromParty = Some owner; toParty = Some recipient
         pure TransferToResult with holdingCid; changeCid; receiptCid
 
@@ -173,50 +193,52 @@ template Account
       do
         assertMsg "burn amount must be positive" (amount > 0.0)
         config <- fetch configCid
-        checkConfig config issuer symbol
-        total <- consumeHoldings issuer owner symbol holdingCids
+        checkConfig config issuer riskControl symbol
+        total <- consumeHoldings issuer riskControl owner symbol holdingCids
         assertMsg ("insufficient balance: " <> show total) (total >= amount)
-        changeCid <- createChange issuer owner regulator symbol (total - amount)
+        changeCid <- createChange issuer riskControl owner regulator symbol (total - amount)
         newSupplyCid <- exercise supplyCid SupplyState_Adjust with delta = negate amount; configCid
-        audit issuer regulator AK_Burn symbol amount owner instructionId
+        audit issuer riskControl regulator AK_Burn symbol amount owner instructionId
         receiptCid <- create SettlementReceipt with
-          issuer; regulator; instructionId; intent = BurnOnly; symbol; amount
+          issuer; riskControl; regulator; instructionId; intent = BurnOnly; symbol; amount
           fromParty = Some owner; toParty = None
         pure DebitResult with changeCid; supplyCid = newSupplyCid; receiptCid
 
-checkConfig : IssuerConfig -> Party -> Text -> Update ()
-checkConfig config issuer symbol = do
+checkConfig : IssuerConfig -> Party -> Party -> Text -> Update ()
+checkConfig config issuer riskControl symbol = do
   assertMsg "config issuer mismatch" (config.issuer == issuer)
+  assertMsg "config risk control mismatch" (config.riskControl == riskControl)
   assertMsg "config symbol mismatch" (config.symbol == symbol)
 
 -- | Archives the given holdings after checking they belong to `owner`, are of
 -- this instrument and are neither frozen nor locked; returns their total.
 -- A duplicated contract id fails on its second fetch, so nothing is counted twice.
-consumeHoldings : Party -> Party -> Text -> [ContractId Holding] -> Update Decimal
-consumeHoldings issuer owner symbol cids = do
+consumeHoldings : Party -> Party -> Party -> Text -> [ContractId Holding] -> Update Decimal
+consumeHoldings issuer riskControl owner symbol cids = do
   amounts <- mapA consumeOne cids
   pure (foldl (+) 0.0 amounts)
   where
     consumeOne cid = do
       h <- fetch cid
       assertMsg "holding issuer mismatch" (h.issuer == issuer)
+      assertMsg "holding risk control mismatch" (h.riskControl == riskControl)
       assertMsg "holding owner mismatch"  (h.owner  == owner)
       assertMsg "holding symbol mismatch" (h.symbol == symbol)
       assertMsg "cannot use a frozen or locked holding" (h.locker == h.owner)
       archive cid
       pure h.amount
 
-createChange : Party -> Party -> Party -> Text -> Decimal -> Update (Optional (ContractId Holding))
-createChange issuer owner regulator symbol change =
+createChange : Party -> Party -> Party -> Party -> Text -> Decimal -> Update (Optional (ContractId Holding))
+createChange issuer riskControl owner regulator symbol change =
   if change > 0.0
     then do
-      cid <- create Holding with issuer; owner; regulator; symbol; amount = change; locker = owner
+      cid <- create Holding with issuer; riskControl; owner; regulator; symbol; amount = change; locker = owner
       pure (Some cid)
     else pure None
 
-audit : Party -> Party -> AuditKind -> Text -> Decimal -> Party -> Text -> Update ()
-audit issuer regulator kind symbol amount subject instructionId = do
-  _ <- create AuditEvent with issuer; regulator; kind; symbol; amount; subject; instructionId
+audit : Party -> Party -> Party -> AuditKind -> Text -> Decimal -> Party -> Text -> Update ()
+audit issuer riskControl regulator kind symbol amount subject instructionId = do
+  _ <- create AuditEvent with issuer; riskControl; regulator; kind; symbol; amount; subject; instructionId
   pure ()
 
 -- | A deposit-token UTXO, signed by issuer and owner: the issuer cannot erase a
@@ -224,16 +246,20 @@ audit issuer regulator kind symbol amount subject instructionId = do
 -- `locker /= owner` means frozen by the issuing bank (locker = issuer).
 template Holding
   with
-    issuer    : Party
-    owner     : Party
-    regulator : Party
-    symbol    : Text
-    amount    : Decimal
-    locker    : Party
+    issuer      : Party
+    riskControl : Party
+    owner       : Party
+    regulator   : Party
+    symbol      : Text
+    amount      : Decimal
+    locker      : Party
   where
-    signatory issuer, owner
+    -- riskControl co-signs so that no holding can be created outside the
+    -- choices of this package (see IssuerConfig), even by a submitter that
+    -- can act as both the issuer and the owner.
+    signatory issuer, owner, riskControl
     observer  regulator, locker
-    ensure amount > 0.0
+    ensure amount > 0.0 && owner /= issuer && owner /= riskControl
 
     choice Holding_Split : (ContractId Holding, ContractId Holding)
       with splitAmount : Decimal
@@ -253,6 +279,7 @@ template Holding
         assertMsg "cannot merge a frozen or locked holding" (locker == owner)
         other <- fetch otherCid
         assertMsg "issuer mismatch" (other.issuer == issuer)
+        assertMsg "risk control mismatch" (other.riskControl == riskControl)
         assertMsg "owner mismatch"  (other.owner  == owner)
         assertMsg "symbol mismatch" (other.symbol == symbol)
         assertMsg "cannot merge a frozen or locked holding" (other.locker == other.owner)
@@ -264,12 +291,12 @@ template Holding
       controller issuer
       do
         assertMsg "already frozen or locked" (locker == owner)
-        audit issuer regulator AK_Freeze symbol amount owner ""
+        audit issuer riskControl regulator AK_Freeze symbol amount owner ""
         create this with locker = issuer
 
     choice Holding_Unfreeze : ContractId Holding
       controller issuer
       do
         assertMsg "not frozen" (locker == issuer && locker /= owner)
-        audit issuer regulator AK_Unfreeze symbol amount owner ""
+        audit issuer riskControl regulator AK_Unfreeze symbol amount owner ""
         create this with locker = owner

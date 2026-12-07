@@ -4,10 +4,13 @@ pragma solidity ^0.8.20;
 contract KeyRegistry {
     address public admin;
     address public pendingAdmin;
+    /// May revoke a signer immediately (e.g. suspected key compromise); cannot add one.
+    address public guardian;
     mapping(address => bool) public isSigner;
     mapping(address => uint8) public roleMask; // bit i set => signer may sign intent i
 
     event AdminUpdated(address indexed oldAdmin, address indexed newAdmin);
+    event GuardianUpdated(address indexed oldGuardian, address indexed newGuardian);
     event AdminTransferStarted(address indexed currentAdmin, address indexed pendingAdmin);
     event SignerAdded(address indexed signer);
     event SignerRolesSet(address indexed signer, uint8 roles);
@@ -25,7 +28,9 @@ contract KeyRegistry {
     constructor(address initialAdmin, address initialSigner, uint8 initialRoles) {
         require(initialAdmin != address(0), "ADMIN_ZERO");
         admin = initialAdmin;
+        guardian = initialAdmin;
         emit AdminUpdated(address(0), initialAdmin);
+        emit GuardianUpdated(address(0), initialAdmin);
         if (initialSigner != address(0)) {
             isSigner[initialSigner] = true;
             roleMask[initialSigner] = initialRoles;
@@ -58,7 +63,15 @@ contract KeyRegistry {
         emit SignerRolesSet(signer, roles);
     }
 
-    function removeSigner(address signer) external onlyAdmin {
+    function setGuardian(address newGuardian) external onlyAdmin {
+        require(newGuardian != address(0), "GUARDIAN_ZERO");
+        emit GuardianUpdated(guardian, newGuardian);
+        guardian = newGuardian;
+    }
+
+    /// Revoking only reduces risk, so the guardian may do it without the timelock.
+    function removeSigner(address signer) external {
+        require(msg.sender == admin || msg.sender == guardian, "REMOVE_UNAUTHORIZED");
         require(isSigner[signer], "SIGNER_MISSING");
         isSigner[signer] = false;
         roleMask[signer] = 0;
