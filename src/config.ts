@@ -36,7 +36,7 @@ export interface AppConfig {
 
 function bool(v: string | undefined, dflt: boolean): boolean {
   if (v === undefined || v === "") return dflt;
-  return /^(1|true|yes|on)$/i.test(v);
+  return ["1", "true", "yes", "on"].includes(v.trim().toLowerCase());
 }
 
 function readJson(path: string | undefined): Record<string, string> | undefined {

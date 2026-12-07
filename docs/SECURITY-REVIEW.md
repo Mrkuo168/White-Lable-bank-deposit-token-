@@ -9,7 +9,7 @@
 | 相依套件弱點 | `npm audit`（全部相依） | **0**。原本 5 筆（vitest 3 → 升級 5.1；ethers 內含 `ws` < 8.23 → 以 `overrides` 鎖 `ws ^8.23.1`） |
 | 程式碼安全規則 | ESLint + `eslint-plugin-security` | 25 筆警告，逐筆判讀後 1 筆為真問題已修正（見 F4），其餘為固定 enum 鍵值或設定檔路徑 |
 | 機密外洩 | secretlint（recommend preset） | 0 |
-| SAST | Semgrep（p/default、p/nodejsscan、p/typescript、p/secrets） | 本機環境無法連 semgrep.dev，改在 CI `sast` job 每次 PR 執行，`--error` 有發現即失敗 |
+| SAST | Semgrep（p/default、p/nodejsscan、p/typescript、p/secrets，1,192 條規則） | 首次 CI 執行 15 筆，全部處理：CI 動作未以 SHA 鎖定（12）、`curl \| sh`（1）、截圖腳本中的示範密碼字串（1）、動態 RegExp／regex 警示（2，改寫移除）。之後每次 PR 以 `--error` 把關 |
 | 機密（含 git 歷史） | gitleaks | CI `secrets` job |
 | 容器映像 | Trivy（HIGH/CRITICAL、可修補者） | CI `container` job；GCP 端另由 Artifact Registry 自動掃描 |
 | 安全測試 | Vitest（51 個測試，含 HTTP 層 10 個） | 全數通過 |
@@ -24,6 +24,8 @@
 | F4 | 低 | PAM 群組名稱若為 `…-__proto__` 會對應到原型屬性 | 群組→角色改用 `Map`，並加測試 |
 | F5 | 低 | 非物件 JSON（`null`、陣列）造成 500 | 一律回 400 |
 | F6 | 低 | 依賴弱點（見上） | 已升級／覆寫 |
+| F7 | 高 | CI 第三方動作以可移動的 tag 引用；`trivy-action` 曾於 2026-03 遭劫持 tag（CVE-2026-33634） | 全部動作改以 40 字元 commit SHA 鎖定；Trivy 固定為廠商公告安全版 v0.69.3 |
+| F8 | 低 | Daml SDK 安裝採 `curl \| sh` | 改為先下載再執行 |
 
 ## 3. 控制項對照（OWASP ASVS 4.0 摘要）
 

@@ -135,9 +135,23 @@ export function buildHandler(app: App) {
   });
 
   type Handler = (ctx: Ctx, params: string[]) => Promise<unknown> | unknown;
-  const routes: Array<[string, RegExp, Handler]> = [];
-  const route = (method: string, pattern: string, h: Handler) =>
-    routes.push([method, new RegExp("^" + pattern.replace(/:[a-z]+/g, "([A-Za-z0-9-]+)") + "$"), h]);
+  // Routes are matched segment by segment; ":param" segments accept [A-Za-z0-9-] only.
+  const routes: Array<[string, string[], Handler]> = [];
+  const route = (method: string, pattern: string, h: Handler) => routes.push([method, pattern.split("/"), h]);
+  const SAFE_PARAM = /^[A-Za-z0-9-]{1,64}$/;
+  const matchRoute = (segments: string[], path: string): string[] | undefined => {
+    const parts = path.split("/");
+    if (parts.length !== segments.length) return undefined;
+    const params: string[] = [];
+    for (let i = 0; i < parts.length; i++) {
+      const seg = segments[i];
+      if (seg.startsWith(":")) {
+        if (!SAFE_PARAM.test(parts[i])) return undefined;
+        params.push(parts[i]);
+      } else if (seg !== parts[i]) return undefined;
+    }
+    return params;
+  };
 
   // --- public ---------------------------------------------------------------
   route("GET", "/api/health", () => ({ ok: true }));
@@ -326,10 +340,10 @@ export function buildHandler(app: App) {
         if (url.pathname.startsWith("/api/auth/") && !loginLimiter.allow(ip)) throw new HttpError(429, "RATE_LIMIT", "嘗試次數過多，請稍後再試");
         ctx.body = await readBody(req);
       }
-      for (const [method, re, handler] of routes) {
-        const m = re.exec(url.pathname);
-        if (m && method === req.method) {
-          const out = await handler(ctx, m.slice(1));
+      for (const [method, segments, handler] of routes) {
+        const params = method === req.method ? matchRoute(segments, url.pathname) : undefined;
+        if (params) {
+          const out = await handler(ctx, params);
           if (out !== undefined) json(res, 200, out);
           return;
         }

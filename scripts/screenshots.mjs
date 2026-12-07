@@ -2,6 +2,7 @@
 // Usage: npm start (in another shell), then: node scripts/screenshots.mjs [baseUrl] [outDir] [width]
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
 import { mkdirSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 
 const base = process.argv[2] || "http://localhost:8080";
 const out = process.argv[3] || "docs/screenshots";
@@ -24,7 +25,8 @@ async function login(page, empId, { shots = false, prefix = "" } = {}) {
   await page.waitForSelector("#f-login");
   if (shots) await shot(page, `${prefix}01-login`);
   await page.fill("#emp", empId);
-  await page.fill("#secret", "demo");
+  // The demo directory accepts any first factor; use a throwaway value.
+  await page.fill("#secret", randomUUID());
   await page.click("#f-login button[type=submit]");
   await page.waitForSelector("#f-otp");
   await page.waitForFunction(() => /\d{6}/.test(document.querySelector("#demo-otp")?.textContent || ""));
