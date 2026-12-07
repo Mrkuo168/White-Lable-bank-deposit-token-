@@ -396,8 +396,9 @@ export function buildMetricsHandler(app: App) {
   const digest = (v: string) => createHash("sha256").update(v).digest();
   const token = app.config.metricsToken;
   return async (req: IncomingMessage, res: ServerResponse) => {
-    const m = /^Bearer (.+)$/.exec(String(req.headers.authorization ?? ""));
-    const ok = !!token && !!m && timingSafeEqual(digest(m[1]), digest(token));
+    const auth = String(req.headers.authorization ?? "");
+    const presented = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+    const ok = !!token && presented.length > 0 && timingSafeEqual(digest(presented), digest(token));
     if (req.method !== "GET" || new URL(req.url ?? "/", "http://localhost").pathname !== "/metrics" || !ok) {
       res.statusCode = 404;
       res.end("Not found");
