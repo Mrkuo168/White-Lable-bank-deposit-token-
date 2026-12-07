@@ -2,6 +2,8 @@ apiVersion: v1
 kind: Service
 metadata:
   name: twdtd-console
+  labels:
+    app.kubernetes.io/name: twdtd-console
 spec:
   selector:
     app.kubernetes.io/name: twdtd-console
@@ -9,3 +11,7 @@ spec:
     - name: http
       port: 80
       targetPort: http
+    # Prometheus only (ServiceMonitor + NetworkPolicy in deploy/security); not used by the Ingress.
+    - name: metrics
+      port: 9464
+      targetPort: metrics

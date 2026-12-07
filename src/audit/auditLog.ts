@@ -49,6 +49,7 @@ export interface AuditFilter {
  */
 export class AuditLog {
   private readonly entries: AuditEntry[] = [];
+  private readonly listeners: Array<(e: AuditEntry) => void> = [];
 
   constructor(private readonly clock: () => Date = () => new Date()) {}
 
@@ -62,7 +63,19 @@ export class AuditLog {
     };
     const entry: AuditEntry = { ...base, hash: entryHash(base) };
     this.entries.push(Object.freeze(entry) as AuditEntry);
+    for (const fn of this.listeners) {
+      try {
+        fn(entry);
+      } catch {
+        /* a broken sink (metrics, SIEM shipper) must never block the audit trail */
+      }
+    }
     return entry;
+  }
+
+  /** Subscribes a sink (metrics, stdout JSON for Loki/Wazuh). */
+  onAppend(fn: (e: AuditEntry) => void): void {
+    this.listeners.push(fn);
   }
 
   head(): string {

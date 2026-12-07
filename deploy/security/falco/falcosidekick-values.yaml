@@ -1,0 +1,17 @@
+# Falcosidekick outputs (Helm values for the falco chart, key falcosidekick.config).
+# Loki: feeds the Grafana dashboard. Alertmanager: pages on Critical. Syslog: copy to Wazuh / SIEM.
+falcosidekick:
+  enabled: true
+  config:
+    loki:
+      hostport: http://loki-gateway.cattle-monitoring-system.svc
+      minimumpriority: notice
+    alertmanager:
+      hostport: http://rancher-monitoring-alertmanager.cattle-monitoring-system.svc:9093
+      minimumpriority: error
+    syslog:
+      host: wazuh-manager.bank.internal
+      port: "514"
+      protocol: tcp
+      format: json
+      minimumpriority: notice

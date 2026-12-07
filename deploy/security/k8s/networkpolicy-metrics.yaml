@@ -1,0 +1,22 @@
+# Adds to the default-deny policy in deploy/rke2/base: only Prometheus in the
+# monitoring namespace may reach the metrics port.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: console-metrics-from-prometheus
+  namespace: twdtd
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: twdtd-console
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: cattle-monitoring-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - port: 9464

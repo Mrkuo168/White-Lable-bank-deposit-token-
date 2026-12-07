@@ -225,6 +225,19 @@ export class AuthService {
     this.audit.append({ actor: s.empId, actorName: s.name, role: s.role, action: "SESSION_END", result: "INFO", detail: "使用者登出", ip });
   }
 
+  /** Live (not idle, not expired) sessions by role, for the security dashboard and metrics. */
+  sessionStats(): { byRole: Record<string, number>; jit: Array<{ empId: string; name: string; reason?: string; expiresAt?: number }> } {
+    const now = this.now();
+    const byRole: Record<string, number> = {};
+    const jit: Array<{ empId: string; name: string; reason?: string; expiresAt?: number }> = [];
+    for (const s of this.sessions.values()) {
+      if (now - s.lastSeen > this.cfg.idleTimeoutMs || (s.expiresAt !== undefined && now > s.expiresAt)) continue;
+      byRole[s.role] = (byRole[s.role] ?? 0) + 1;
+      if (s.expiresAt !== undefined) jit.push({ empId: s.empId, name: s.name, reason: s.jitReason, expiresAt: s.expiresAt });
+    }
+    return { byRole, jit };
+  }
+
   /** Step-up check for approvals (second factor at the moment of approval). */
   verifyStepUp(session: Session, code: string): boolean {
     return this.otp.verify(session.empId, String(code ?? ""));

@@ -14,7 +14,8 @@ const errors = [];
 async function newPage() {
   const ctx = await browser.newContext({ viewport: { width, height: 1000 }, deviceScaleFactor: 2, locale: "zh-TW" });
   const page = await ctx.newPage();
-  page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
+  // 422 = a refused pre-check, which the walkthrough triggers on purpose.
+  page.on("console", (m) => { if (m.type() === "error" && !m.text().includes("status of 422")) errors.push(m.text()); });
   page.on("pageerror", (e) => errors.push(String(e)));
   return page;
 }
@@ -57,6 +58,14 @@ await maker.waitForTimeout(400);
 await shot(maker, "07-maker-mint");
 await maker.click("#f-req button[type=submit]");
 await maker.waitForTimeout(600);
+// anomaly: the same request again (duplicate reference) is refused and alerted
+await maker.fill("#amount", "80000000");
+await maker.fill("#memo", "東區分行跨夜備付");
+await maker.waitForSelector(".checks li");
+await maker.waitForTimeout(600);
+await shot(maker, "08b-maker-refused-duplicate");
+// The UI keeps the button disabled; a scripted client sending it anyway is refused and alerted.
+await maker.evaluate(() => fetch("/api/requests", { method: "POST", headers: { "Content-Type": "application/json", "X-Requested-With": "fetch" }, body: JSON.stringify({ type: "MINT", chain: "CANTON", toWallet: "HQ", amount: 80000000, memo: "東區分行跨夜備付" }) }));
 // refused: allocate to a non-whitelisted branch
 await maker.click("[data-act=ftype][data-v=ALLOCATE]");
 await maker.selectOption("#to", "BR-SOUTH");
@@ -90,6 +99,11 @@ await auditor.waitForSelector("table");
 await auditor.click("[data-act=verify]");
 await auditor.waitForSelector(".alert.ok");
 await shot(auditor, "13-audit-trail", false);
+await auditor.click("[data-act=tab][data-v=security]");
+await auditor.waitForSelector("#sec-net");
+await auditor.waitForTimeout(300);
+await shot(auditor, "16-security-dashboard");
+await shot(auditor, "16a-security-top", false);
 
 // admin JIT
 const admin = await newPage();
@@ -99,6 +113,16 @@ await admin.fill("#jit-reason", "變更單 CHG-0001 檢視 Appliance 設定");
 await admin.click("#f-jit button[type=submit]");
 await admin.waitForSelector("h3:has-text('執行鏈 Adapter')");
 await shot(admin, "15-admin-system");
+await admin.click("[data-act=tab][data-v=security]");
+await admin.waitForSelector("#f-kill");
+await admin.fill("#kill-reason", "演練：疑似簽章金鑰外洩，先停止受理");
+await admin.click("#f-kill button[type=submit]");
+await admin.waitForSelector(".kill.on");
+await admin.waitForTimeout(300);
+await shot(admin, "17-security-kill-switch", false);
+await admin.fill("#kill-reason", "演練結束，對帳一致");
+await admin.click("#f-kill button[type=submit]");
+await admin.waitForSelector(".kill:not(.on)");
 
 await browser.close();
 if (errors.length) {

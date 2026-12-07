@@ -11,7 +11,9 @@ export type Entitlement =
   | "CUSTODY_VIEW"
   | "AUDIT_READ"
   | "AUDIT_EXPORT"
-  | "SYSTEM_VIEW";
+  | "SYSTEM_VIEW"
+  | "SECURITY_VIEW"
+  | "KILL_SWITCH";
 
 export const ROLE_LABEL: Record<Role, string> = {
   maker: "資金調度部 經辦（Maker）",
@@ -23,9 +25,10 @@ export const ROLE_LABEL: Record<Role, string> = {
 export const ROLE_ENTITLEMENTS: Record<Role, Entitlement[]> = {
   maker: ["REQUEST_MINT", "REQUEST_ALLOCATE", "REQUEST_TRANSFER", "REQUEST_REDEEM", "CUSTODY_VIEW"],
   checker: ["APPROVE", "CUSTODY_VIEW"],
-  audit: ["CUSTODY_VIEW", "AUDIT_READ", "AUDIT_EXPORT"],
-  // Privileged but cannot mint, move or approve anything.
-  admin: ["SYSTEM_VIEW"],
+  audit: ["CUSTODY_VIEW", "AUDIT_READ", "AUDIT_EXPORT", "SECURITY_VIEW"],
+  // Privileged but cannot mint, move or approve anything. The kill switch can
+  // only stop activity; resuming requires the invariant to hold.
+  admin: ["SYSTEM_VIEW", "SECURITY_VIEW", "KILL_SWITCH"],
 };
 
 /** PAM group suffix -> system role. The prefix is configurable (PAM_GROUP_PREFIX). */

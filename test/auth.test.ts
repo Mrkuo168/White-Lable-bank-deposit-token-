@@ -31,7 +31,7 @@ describe("PAM group → role mapping", () => {
   it("admin requires JIT", () => {
     const d = resolveAccess({ ...base, groups: [`${P}-SYSADMIN-PRIV`] }, P);
     expect(d.ok && d.jitRequired).toBe(true);
-    expect(d.ok && d.entitlements).toEqual(["SYSTEM_VIEW"]);
+    expect(d.ok && d.entitlements).toEqual(["SYSTEM_VIEW", "SECURITY_VIEW", "KILL_SWITCH"]);
   });
 });
 

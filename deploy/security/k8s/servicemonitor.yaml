@@ -1,0 +1,27 @@
+# Prometheus scrapes the console's separate metrics port (9464, never routed by the
+# Ingress) with the bearer token stored in the twdtd-console Secret (METRICS_TOKEN).
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: twdtd-console
+  namespace: twdtd
+  labels:
+    app.kubernetes.io/part-of: twdtd
+    release: rancher-monitoring
+spec:
+  jobLabel: app.kubernetes.io/name
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: twdtd-console
+  namespaceSelector:
+    matchNames: [twdtd]
+  endpoints:
+    - port: metrics
+      path: /metrics
+      interval: 15s
+      scrapeTimeout: 10s
+      authorization:
+        type: Bearer
+        credentials:
+          name: twdtd-console
+          key: METRICS_TOKEN

@@ -2,6 +2,9 @@ apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: twdtd-console
+  annotations:
+    # <namespace>-<middleware>@kubernetescrd, see middleware.yaml
+    traefik.ingress.kubernetes.io/router.middlewares: twdtd-twdtd-ratelimit@kubernetescrd,twdtd-twdtd-inflight@kubernetescrd,twdtd-twdtd-body-limit@kubernetescrd
 spec:
   # RKE2 v1.36+ ships Traefik as the default ingress controller.
   ingressClassName: traefik

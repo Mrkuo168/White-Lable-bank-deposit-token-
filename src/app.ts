@@ -21,6 +21,7 @@ import { MockCoreBanking } from "./domain/coreBanking.js";
 import { OperationsService, RequestInput } from "./domain/operations.js";
 import { WalletRegistry } from "./domain/wallets.js";
 import { simCantonParty } from "./domain/wallets.js";
+import { SecurityMetrics } from "./security/metrics.js";
 
 export interface App {
   config: AppConfig;
@@ -33,10 +34,13 @@ export interface App {
   wallets: WalletRegistry;
   core: MockCoreBanking;
   signer: LocalKeySigner;
+  metrics: SecurityMetrics;
 }
 
 export async function createApp(config: AppConfig): Promise<App> {
   const audit = new AuditLog();
+  const metrics = new SecurityMetrics();
+  metrics.attach({ audit });
   const otp = new TotpVerifier(config.otpSeed);
   const pam: PamProvider =
     config.pam.provider === "http"
@@ -106,7 +110,7 @@ export async function createApp(config: AppConfig): Promise<App> {
 
   if (config.demoMode && besu.mode === "sim" && canton.mode === "sim") await seedDemo(ops);
   await ops.reconcile();
-  return { config, audit, auth, otp, pam, ops, router, wallets, core, signer };
+  return { config, audit, auth, otp, pam, ops, router, wallets, core, signer, metrics };
 }
 
 /** Opening balances for the demo, created through the real maker/checker path. */
@@ -114,8 +118,8 @@ async function seedDemo(ops: OperationsService) {
   const maker = { empId: "SYSTEM", name: "系統初始化（經辦）", role: "maker", entitlements: ROLE_ENTITLEMENTS.maker };
   const checker = { empId: "SYSTEM-2", name: "系統初始化（覆核）", role: "checker", entitlements: ROLE_ENTITLEMENTS.checker };
   const steps: RequestInput[] = [
-    { type: "MINT", chain: "CANTON", toWallet: "HQ", amount: 500_000_000, memo: "期初鑄造" },
-    { type: "MINT", chain: "CANTON", toWallet: "HQ", amount: 500_000_000, memo: "期初鑄造" },
+    { type: "MINT", chain: "CANTON", toWallet: "HQ", amount: 500_000_000, memo: "期初鑄造（第一批）" },
+    { type: "MINT", chain: "CANTON", toWallet: "HQ", amount: 500_000_000, memo: "期初鑄造（第二批）" },
     { type: "MINT", chain: "BESU", toWallet: "HQ", amount: 400_000_000, memo: "期初鑄造" },
     { type: "ALLOCATE", chain: "CANTON", fromWallet: "HQ", toWallet: "BR-EAST", amount: 180_000_000, memo: "期初調撥" },
     { type: "ALLOCATE", chain: "CANTON", fromWallet: "HQ", toWallet: "BR-WEST", amount: 120_000_000, memo: "期初調撥" },

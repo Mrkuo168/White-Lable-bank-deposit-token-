@@ -1,0 +1,60 @@
+// Grafana Alloy: pod logs of twdtd* and falco namespaces, plus WAF syslog, to Loki.
+// The console writes every audit entry as one JSON line ("type":"twdtd.audit").
+
+discovery.kubernetes "pods" {
+  role = "pod"
+  namespaces {
+    names = ["twdtd", "twdtd-ledger", "falco"]
+  }
+}
+
+discovery.relabel "pods" {
+  targets = discovery.kubernetes.pods.targets
+  rule {
+    source_labels = ["__meta_kubernetes_namespace"]
+    target_label  = "namespace"
+  }
+  rule {
+    source_labels = ["__meta_kubernetes_pod_name"]
+    target_label  = "pod"
+  }
+  rule {
+    source_labels = ["__meta_kubernetes_pod_container_name"]
+    target_label  = "container"
+  }
+}
+
+loki.source.kubernetes "pods" {
+  targets    = discovery.relabel.pods.output
+  forward_to = [loki.process.twdtd.receiver]
+}
+
+// Low-cardinality labels only: result (SUCCESS/REFUSED/ALERT/...). Everything else stays in the line.
+loki.process "twdtd" {
+  stage.match {
+    selector = "{namespace=\"twdtd\"} |= \"twdtd.audit\""
+    stage.json {
+      expressions = { result = "result" }
+    }
+    stage.labels {
+      values = { result = "" }
+    }
+  }
+  forward_to = [loki.write.default.receiver]
+}
+
+// F5 Advanced WAF (zone Z1) remote logging profile in JSON: fields action, rule_id, src_ip.
+loki.source.syslog "waf" {
+  listener {
+    address  = "0.0.0.0:1514"
+    protocol = "tcp"
+    labels   = { source = "waf" }
+  }
+  forward_to = [loki.write.default.receiver]
+}
+
+loki.write "default" {
+  endpoint {
+    url = "http://loki-gateway.cattle-monitoring-system.svc/loki/api/v1/push"
+  }
+}
