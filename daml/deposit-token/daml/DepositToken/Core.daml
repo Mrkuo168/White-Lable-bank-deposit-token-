@@ -229,7 +229,7 @@ createChange : Party -> Party -> Party -> Party -> Text -> Decimal -> Update (Op
 createChange issuer riskControl owner regulator symbol change =
   if change > 0.0
     then do
-      cid <- create Holding with issuer; owner; regulator; symbol; amount = change; locker = owner
+      cid <- create Holding with issuer; riskControl; owner; regulator; symbol; amount = change; locker = owner
       pure (Some cid)
     else pure None
 
