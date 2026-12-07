@@ -47,7 +47,9 @@ template SupplyState
         assertMsg "config symbol mismatch" (config.symbol == symbol)
         let newTotal = totalSupply + delta
         assertMsg "supply cannot go negative" (newTotal >= 0.0)
-        assertMsg ("supply cap exceeded: " <> show config.supplyCap) (newTotal <= config.supplyCap)
+        -- Only issuance is capped. If the cap is lowered below the outstanding
+        -- supply (e.g. the deposit liability shrank), redemptions must still go through.
+        assertMsg ("supply cap exceeded: " <> show config.supplyCap) (delta <= 0.0 || newTotal <= config.supplyCap)
         create this with totalSupply = newTotal
 
 -- | Onboarding handshake, done once per account (not per mint).
@@ -144,6 +146,7 @@ template Account
         assertMsg "recipient account issuer mismatch" (recipientAccount.issuer == issuer)
         assertMsg "recipient account owner mismatch" (recipientAccount.owner == recipient)
         assertMsg "recipient account symbol mismatch" (recipientAccount.symbol == symbol)
+        assertMsg "recipient account regulator mismatch" (recipientAccount.regulator == regulator)
         kyc <- fetch kycCid
         assertMsg "KYC issuer mismatch"  (kyc.issuer  == issuer)
         assertMsg "KYC subject mismatch" (kyc.subject == recipient)

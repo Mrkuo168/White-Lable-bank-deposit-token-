@@ -8,6 +8,25 @@ import { ChainKind, CHAINS, INTENT, Intent, parseChain } from "../chains/types.j
 import { HttpError, rawToTwd, twdToRaw } from "../util.js";
 import { CoreBanking } from "./coreBanking.js";
 import { nativeId, Wallet, WalletRegistry } from "./wallets.js";
+import { SettlementRevert } from "../chains/sim/besuSim.js";
+import { LedgerRejection } from "../chains/sim/cantonSim.js";
+import { CsiRejected } from "../chains/verify.js";
+import { LedgerApiError } from "../chains/canton/ledgerClient.js";
+
+/** Seconds past CSI expiry before an unconfirmed instruction is treated as dead (block-time skew). */
+const EXPIRY_GRACE_SECONDS = 300;
+
+/**
+ * True when the ledger (or the pre-submit CSI check) definitely refused the
+ * instruction, so nothing can have settled. Timeouts, dropped connections and
+ * 5xx answers are NOT definite: the transaction may still be applied.
+ */
+export function isDefiniteRefusal(err: unknown): boolean {
+  if (err instanceof SettlementRevert || err instanceof LedgerRejection || err instanceof CsiRejected) return true;
+  if (err instanceof LedgerApiError) return err.status >= 400 && err.status < 500 && ![408, 429].includes(err.status) && !err.isDuplicate;
+  const code = (err as { code?: unknown } | null)?.code;
+  return code === "CALL_EXCEPTION" || code === "INVALID_ARGUMENT";
+}
 
 export type RequestType = "MINT" | "ALLOCATE" | "TRANSFER" | "REDEEM";
 
@@ -58,6 +77,8 @@ export interface OpsRequest {
   decidedAt?: string;
   rejectReason?: string;
   instructionId?: string;
+  /** CSI expiry (epoch seconds): after it, an unconfirmed instruction can no longer settle. */
+  csiExpiry?: number;
   signer?: string;
   chainRef?: string;
   error?: string;
@@ -361,6 +382,7 @@ export class OperationsService {
         this.signer
       );
       r.instructionId = signed.csi.instructionId;
+      r.csiExpiry = signed.csi.expiry;
       r.signer = signed.signer;
       this.setStatus(r, "FUNDED", r.type === "MINT" ? "核心系統已圈存；CSI 已簽章" : "CSI 已簽章");
       this.audit.append({ actor: SYSTEM.empId, actorName: SYSTEM.name, role: SYSTEM.role, action: "CSI_SIGNED", result: "SUCCESS", target: r.id, chain: r.chain, amount: r.amount, detail: `instructionId ${signed.csi.instructionId}；signer ${signed.signer}` });
@@ -373,6 +395,24 @@ export class OperationsService {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       r.error = message.slice(0, 300);
+      // A timeout or dropped connection does not mean the ledger refused: the
+      // transaction may still land. Releasing the earmark then would leave
+      // tokens on-chain with no deposit behind them. So unless the ledger gave
+      // a definite refusal, keep the earmark and let the watcher decide.
+      if (r.instructionId && !isDefiniteRefusal(err)) {
+        let executed: boolean | undefined;
+        try {
+          executed = await route.adapter.isExecuted(r.instructionId);
+        } catch {
+          executed = undefined;
+        }
+        if (executed !== false || (r.csiExpiry !== undefined && this.nowSeconds() <= r.csiExpiry)) {
+          this.setStatus(r, "SUBMITTED", "送出結果未確認，保留圈存，待帳本確認：" + r.error);
+          this.audit.append({ actor: SYSTEM.empId, actorName: SYSTEM.name, role: SYSTEM.role, action: "SETTLEMENT", result: "INFO", target: r.id, chain: r.chain, amount: r.amount, detail: "送出結果未確認，保留圈存待確認：" + r.error });
+          if (executed) await this.confirm(r);
+          return;
+        }
+      }
       if (r.type === "MINT") this.core.releaseEarmark(r.id);
       this.setStatus(r, "FAILED", "結算失敗：" + r.error);
       this.audit.append({ actor: SYSTEM.empId, actorName: SYSTEM.name, role: SYSTEM.role, action: "SETTLEMENT", result: "FAILED", target: r.id, chain: r.chain, amount: r.amount, detail: r.error + (r.type === "MINT" ? "；已解除圈存" : "") });
@@ -396,9 +436,24 @@ export class OperationsService {
   async watch(): Promise<number> {
     let n = 0;
     for (const r of this.requests.values()) {
-      if (r.status === "SUBMITTED" && (await this.exclusive(() => this.confirm(r)))) n++;
+      if (r.status !== "SUBMITTED") continue;
+      if (await this.exclusive(() => this.confirm(r))) {
+        n++;
+      } else if (r.csiExpiry !== undefined && this.nowSeconds() > r.csiExpiry + EXPIRY_GRACE_SECONDS) {
+        // The signed CSI has expired unexecuted, so it can never settle: only now release.
+        await this.exclusive(async () => {
+          if (r.status !== "SUBMITTED" || (r.instructionId && (await this.router.route(r.chain).adapter.isExecuted(r.instructionId)))) return;
+          if (r.type === "MINT") this.core.releaseEarmark(r.id);
+          this.setStatus(r, "FAILED", "CSI 已逾期且帳本未執行" + (r.type === "MINT" ? "；已解除圈存" : ""));
+          this.audit.append({ actor: SYSTEM.empId, actorName: SYSTEM.name, role: SYSTEM.role, action: "SETTLEMENT", result: "FAILED", target: r.id, chain: r.chain, amount: r.amount, detail: "CSI 已逾期且帳本未執行" });
+        });
+      }
     }
     return n;
+  }
+
+  private nowSeconds(): number {
+    return Math.floor(Date.parse(this.nowIso()) / 1000);
   }
 
   async reconcile(): Promise<Reconciliation> {

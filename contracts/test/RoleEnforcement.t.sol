@@ -49,6 +49,7 @@ contract RoleEnforcementTest {
         // This test contract is the forwarder, so it can call settle() directly.
         consumer = new SettlementConsumer(address(registry), address(this));
         token = new Token("Demo Bank TWD Deposit Token", "TWDTD", address(consumer));
+        consumer.setAssetSupplyCap(address(token), 1_000_000);
     }
 
     // --- Happy paths -------------------------------------------------------
@@ -105,6 +106,72 @@ contract RoleEnforcementTest {
         consumer.settle(report);
     }
 
+    // --- Supply cap, pause, validity window, admin (audit fixes) -----------
+
+    function test_Mint_AboveSupplyCap_Reverts() public {
+        consumer.setAssetSupplyCap(address(token), 1500);
+        _settle(_report(CA_PK, MINT_ONLY, address(0), ALICE, 1000, "n-cap1"));
+        SettlementConsumer.SettlementReport memory report =
+            _report(CA_PK, MINT_ONLY, address(0), ALICE, 501, "n-cap2");
+        vm.expectRevert(abi.encodeWithSignature("Error(string)", "SUPPLY_CAP"));
+        consumer.settle(report);
+    }
+
+    function test_Redeem_StillWorks_WhenCapLoweredBelowSupply() public {
+        _settle(_report(CA_PK, MINT_ONLY, address(0), ALICE, 1000, "n-cap3"));
+        consumer.setAssetSupplyCap(address(token), 10);
+        _settle(_report(MX_PK, BURN_ONLY, ALICE, address(0), 1000, "n-cap4"));
+        require(token.totalSupply() == 0, "redeem blocked by cap");
+    }
+
+    function test_UnregisteredAsset_Reverts() public {
+        consumer.setAssetSupplyCap(address(token), 0);
+        SettlementConsumer.SettlementReport memory report =
+            _report(CA_PK, MINT_ONLY, address(0), ALICE, 1, "n-unreg");
+        vm.expectRevert(abi.encodeWithSignature("Error(string)", "ASSET_NOT_REGISTERED"));
+        consumer.settle(report);
+    }
+
+    function test_Paused_BlocksSettlement() public {
+        SettlementConsumer.SettlementReport memory report =
+            _report(CA_PK, MINT_ONLY, address(0), ALICE, 1, "n-paused");
+        consumer.pause();
+        vm.expectRevert(abi.encodeWithSignature("Error(string)", "PAUSED"));
+        consumer.settle(report);
+        consumer.unpause();
+        consumer.settle(report);
+        require(token.balanceOf(ALICE) == 1, "unpause did not resume");
+    }
+
+    function test_LongLivedSignature_Reverts() public {
+        SettlementConsumer.SettlementReport memory report =
+            _reportWithExpiry(CA_PK, MINT_ONLY, address(0), ALICE, 1, "n-long", uint64(block.timestamp + 2 days));
+        vm.expectRevert(abi.encodeWithSignature("Error(string)", "VALIDITY_TOO_LONG"));
+        consumer.settle(report);
+    }
+
+    function test_SetForwarder_RevokesOldForwarderRelayer() public {
+        consumer.setForwarder(address(0xF00D));
+        require(!consumer.allowlistedRelayers(address(this)), "old forwarder still a relayer");
+        require(consumer.allowlistedRelayers(address(0xF00D)), "new forwarder not a relayer");
+    }
+
+    function test_AdminTransfer_IsTwoStep() public {
+        consumer.setAdmin(address(0xAD));
+        require(consumer.admin() == address(this), "admin changed before accept");
+        require(consumer.pendingAdmin() == address(0xAD), "pending admin not set");
+        registry.setAdmin(address(0xAD));
+        require(registry.admin() == address(this), "registry admin changed before accept");
+    }
+
+    function test_RemovedSigner_CannotSettle() public {
+        registry.removeSigner(caAddr);
+        SettlementConsumer.SettlementReport memory report =
+            _report(CA_PK, MINT_ONLY, address(0), ALICE, 1, "n-removed");
+        vm.expectRevert(abi.encodeWithSignature("Error(string)", "SIGNER_INTENT_UNAUTHORIZED"));
+        consumer.settle(report);
+    }
+
     // --- Helpers -----------------------------------------------------------
 
     function _settle(SettlementConsumer.SettlementReport memory report) internal {
@@ -121,6 +188,18 @@ contract RoleEnforcementTest {
         uint256 amount,
         bytes32 nonce
     ) internal view returns (SettlementConsumer.SettlementReport memory) {
+        return _reportWithExpiry(signerPk, intent, fromParty, toParty, amount, nonce, uint64(block.timestamp + 3600));
+    }
+
+    function _reportWithExpiry(
+        uint256 signerPk,
+        uint8 intent,
+        address fromParty,
+        address toParty,
+        uint256 amount,
+        bytes32 nonce,
+        uint64 expiry
+    ) internal view returns (SettlementConsumer.SettlementReport memory) {
         SettlementConsumer.CanonicalSettlementInstruction memory csi = SettlementConsumer
             .CanonicalSettlementInstruction({
             instructionId: bytes32(0),
@@ -131,7 +210,7 @@ contract RoleEnforcementTest {
             toParty: toParty,
             valueTime: uint64(block.timestamp),
             createdAt: uint64(block.timestamp),
-            expiry: uint64(block.timestamp + 3600),
+            expiry: expiry,
             intent: intent,
             chainId: block.chainid,
             nonce: nonce
