@@ -1,5 +1,6 @@
 import { createServer, IncomingMessage, ServerResponse } from "node:http";
 import { readFileSync, readdirSync } from "node:fs";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { extname, join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { App, createApp } from "./app.js";
@@ -9,6 +10,7 @@ import { Entitlement, ROLE_LABEL } from "./auth/roles.js";
 import { loadConfig } from "./config.js";
 import { REQUEST_LABEL, RequestStatus } from "./domain/operations.js";
 import { HttpError } from "./util.js";
+import { securityOverview } from "./security/overview.js";
 
 const WEB_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "web");
 const MIME: Record<string, string> = {
@@ -110,6 +112,14 @@ export function buildHandler(app: App) {
   const cfg = app.config;
   const cookieName = cfg.cookieSecure ? "__Host-sid" : "sid";
   const loginLimiter = new RateLimiter(30, 60_000);
+  // Any state-changing call, per source IP (scripted abuse of a stolen session).
+  const writeLimiter = new RateLimiter(120, 60_000);
+  const REJECT_REASON: Record<string, string> = {
+    CSRF: "csrf", RATE_LIMIT: "rate_limit", LOCKED: "lockout", FORBIDDEN: "forbidden", UNAUTHENTICATED: "unauthenticated",
+    TOO_LARGE: "too_large", BAD_JSON: "bad_json", METHOD: "method", NOT_FOUND: "not_found", SOD_SELF_APPROVAL: "sod",
+    STEP_UP_FAILED: "step_up", PRECHECK_FAILED: "precheck",
+  };
+
 
   const setSessionCookie = (res: ServerResponse, value: string, maxAgeSec: number) => {
     const attrs = [`${cookieName}=${value}`, "Path=/", "HttpOnly", "SameSite=Strict", `Max-Age=${maxAgeSec}`];
@@ -293,6 +303,20 @@ export function buildHandler(app: App) {
     return undefined;
   });
 
+  // --- security operations ------------------------------------------------------
+  route("GET", "/api/security/overview", async (ctx) => {
+    need(ctx, "SECURITY_VIEW");
+    return securityOverview(app);
+  });
+
+  route("POST", "/api/security/kill-switch", async (ctx) => {
+    const s = need(ctx, "KILL_SWITCH");
+    if (ctx.body.action === "pause") app.ops.killSwitch(actor(s, ctx.ip), String(ctx.body.reason ?? ""));
+    else if (ctx.body.action === "resume") await app.ops.resume(actor(s, ctx.ip), String(ctx.body.reason ?? ""));
+    else throw new HttpError(400, "BAD_ACTION", "action 須為 pause 或 resume");
+    return { paused: app.ops.intakePaused, reason: app.ops.pauseReason, pause: app.ops.pause };
+  });
+
   route("GET", "/api/system", async (ctx) => {
     const s = need(ctx, "SYSTEM_VIEW");
     app.audit.append({ actor: s.empId, actorName: s.name, role: s.role, action: "SYSTEM_VIEW", result: "INFO", detail: "檢視系統設定（JIT）", ip: ctx.ip });
@@ -317,6 +341,7 @@ export function buildHandler(app: App) {
     const xff = String(req.headers["x-forwarded-for"] ?? "").split(",").map((x) => x.trim()).filter(Boolean);
     const fwd = cfg.trustProxyHops > 0 && xff.length >= cfg.trustProxyHops ? xff[xff.length - cfg.trustProxyHops] : "";
     const ip = fwd || req.socket.remoteAddress || "";
+    res.once("finish", () => app.metrics.inc("twdtd_http_requests_total", { class: `${Math.floor(res.statusCode / 100)}xx` }));
     try {
       if (!url.pathname.startsWith("/api/")) {
         if (req.method !== "GET" && req.method !== "HEAD") throw new HttpError(405, "METHOD", "Method not allowed");
@@ -338,6 +363,7 @@ export function buildHandler(app: App) {
         const origin = req.headers.origin;
         if (origin && new URL(origin).host !== req.headers.host) throw new HttpError(403, "CSRF", "Cross-origin request rejected");
         if (url.pathname.startsWith("/api/auth/") && !loginLimiter.allow(ip)) throw new HttpError(429, "RATE_LIMIT", "嘗試次數過多，請稍後再試");
+        if (!writeLimiter.allow(ip)) throw new HttpError(429, "RATE_LIMIT", "請求過於頻繁，請稍後再試");
         ctx.body = await readBody(req);
       }
       for (const [method, segments, handler] of routes) {
@@ -351,6 +377,8 @@ export function buildHandler(app: App) {
       throw new HttpError(404, "NOT_FOUND", "Not found");
     } catch (err) {
       if (err instanceof HttpError) {
+        const reason = REJECT_REASON[err.code];
+        if (reason) app.metrics.inc("twdtd_http_rejected_total", { reason });
         json(res, err.status, { error: err.code, message: err.message, ...(err.details ? { details: err.details } : {}) });
       } else {
         console.error(new Date().toISOString(), req.method, url.pathname, err);
@@ -360,14 +388,54 @@ export function buildHandler(app: App) {
   };
 }
 
+/**
+ * Prometheus endpoint on its own port (METRICS_PORT): the Service exposes it to
+ * the monitoring namespace only, never through the Ingress. Bearer token required.
+ */
+export function buildMetricsHandler(app: App) {
+  const digest = (v: string) => createHash("sha256").update(v).digest();
+  const token = app.config.metricsToken;
+  return async (req: IncomingMessage, res: ServerResponse) => {
+    const m = /^Bearer (.+)$/.exec(String(req.headers.authorization ?? ""));
+    const ok = !!token && !!m && timingSafeEqual(digest(m[1]), digest(token));
+    if (req.method !== "GET" || new URL(req.url ?? "/", "http://localhost").pathname !== "/metrics" || !ok) {
+      res.statusCode = 404;
+      res.end("Not found");
+      return;
+    }
+    try {
+      const body = await app.metrics.render(app);
+      res.statusCode = 200;
+      res.setHeader("Content-Type", "text/plain; version=0.0.4; charset=utf-8");
+      res.setHeader("Cache-Control", "no-store");
+      res.end(body);
+    } catch (err) {
+      console.error(new Date().toISOString(), "metrics", err);
+      res.statusCode = 500;
+      res.end("error");
+    }
+  };
+}
+
 async function main() {
   const config = loadConfig();
   const app = await createApp(config);
+  if (config.auditStdout) {
+    // One JSON object per line: shipped by Grafana Alloy / Promtail to Loki and by the
+    // Wazuh agent (or the bank SIEM) as an off-host copy of the hash-chained trail.
+    const ship = (e: object) => process.stdout.write(JSON.stringify({ type: "twdtd.audit", ...e }) + "\n");
+    app.audit.list().forEach(ship); // entries written during start-up (SYSTEM_START, demo seed)
+    app.audit.onAppend(ship);
+  }
   const server = createServer(buildHandler(app));
   server.headersTimeout = 15_000;
   server.requestTimeout = 30_000;
   const timer = setInterval(() => app.ops.watch().catch((e) => console.error("watcher", e)), 3000);
   timer.unref();
+  if (config.metricsToken) {
+    const metricsServer = createServer(buildMetricsHandler(app));
+    metricsServer.listen(config.metricsPort, config.host, () => console.log(`metrics on :${config.metricsPort}/metrics`));
+  }
   server.listen(config.port, config.host, () => {
     console.log(`Demo Bank TWD-TD console on http://${config.host}:${config.port} (DEMO_MODE=${config.demoMode})`);
   });

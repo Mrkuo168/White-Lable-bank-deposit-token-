@@ -27,6 +27,7 @@ export function isDefiniteRefusal(err: unknown): boolean {
   const code = (err as { code?: unknown } | null)?.code;
   return code === "CALL_EXCEPTION" || code === "INVALID_ARGUMENT";
 }
+import { ANOMALY_CHECK_IDS, AnomalyConfig, anomalyChecks, DEFAULT_ANOMALY, velocity } from "../security/anomaly.js";
 
 export type RequestType = "MINT" | "ALLOCATE" | "TRANSFER" | "REDEEM";
 
@@ -113,6 +114,8 @@ interface Actor {
   ip?: string;
 }
 
+const ANOMALY_LABEL: Record<string, string> = { velocity: "速率超限", duplicate: "重複參考", burst: "經辦連續申請" };
+
 const SYSTEM: Actor = { empId: "SYSTEM", name: "系統", role: "system" };
 
 export interface Reconciliation {
@@ -136,6 +139,9 @@ export class OperationsService {
   private queue: Promise<unknown> = Promise.resolve();
   intakePaused = false;
   pauseReason?: string;
+  /** Set when an operator pulled the kill switch (vs. an automatic invariant pause). */
+  pause?: { manual: boolean; by: string; at: string };
+  anomaly: AnomalyConfig = DEFAULT_ANOMALY;
   lastReconciliation?: Reconciliation;
 
   constructor(
@@ -255,6 +261,7 @@ export class OperationsService {
       const reserve = this.core.snapshot().reserve;
       add("core", "核心系統準備帳戶足額可圈存", reserve >= input.amount, `可圈存 ${fmt(reserve)}`);
     }
+    checks.push(...anomalyChecks(input, actor?.empId, [...this.requests.values()], Date.parse(this.nowIso()), this.anomaly, excludeId));
     return checks;
   }
 
@@ -280,6 +287,7 @@ export class OperationsService {
           target: [input.fromWallet, input.toWallet].filter(Boolean).join("→"),
           detail: "預檢未通過：" + failed.map((c) => c.label + (c.detail ? `（${c.detail}）` : "")).join("；"), ip: s.ip,
         });
+        this.alertAnomaly(failed, s, input);
         throw new HttpError(422, "PRECHECK_FAILED", "預檢未通過，申請未送出", { checks });
       }
       const now = this.nowIso();
@@ -331,6 +339,7 @@ export class OperationsService {
       const failed = checks.filter((c) => !c.ok);
       if (failed.length) {
         this.audit.append({ ...base, action: "APPROVE", result: "REFUSED", detail: "覆核時預檢未通過：" + failed.map((c) => c.label).join("；") });
+        this.alertAnomaly(failed, s, r);
         throw new HttpError(422, "PRECHECK_FAILED", "覆核時預檢未通過，請退回此申請", { checks });
       }
       r.checkerEmp = s.empId;
@@ -465,11 +474,65 @@ export class OperationsService {
     const wasOk = this.lastReconciliation?.ok ?? true;
     this.lastReconciliation = rec;
     if (!rec.ok) {
+      if (!this.intakePaused || this.pause?.manual) this.pause = { manual: false, by: "系統（全域不變量）", at: rec.checkedAt };
       this.intakePaused = true;
       this.pauseReason = `全域不變量不符：流通量 ${totalSupply.toLocaleString()} ≠ 存款負債 ${liability.toLocaleString()}`;
       if (wasOk) this.audit.append({ actor: SYSTEM.empId, actorName: SYSTEM.name, role: SYSTEM.role, action: "INVARIANT_CHECK", result: "ALERT", detail: this.pauseReason + "；已暫停受理" });
     }
     return rec;
+  }
+
+  // --- security: anomaly alerts and kill switch -------------------------------
+
+  private alertAnomaly(failed: Check[], s: Actor, input: RequestInput) {
+    const hits = failed.filter((c) => (ANOMALY_CHECK_IDS as readonly string[]).includes(c.id));
+    if (!hits.length) return;
+    this.audit.append({
+      actor: s.empId, actorName: s.name, role: s.role, action: "ANOMALY_DETECTED", result: "ALERT", chain: input.chain,
+      amount: Number.isFinite(input.amount) ? input.amount : undefined,
+      target: [input.fromWallet, input.toWallet].filter(Boolean).join("→") || undefined,
+      detail: `${input.type} 觸發異常規則：` + hits.map((c) => `${ANOMALY_LABEL[c.id] ?? c.id}（${c.detail ?? c.label}）`).join("；"), ip: s.ip,
+    });
+  }
+
+  /** Rolling mint and burn value (all chains) against the velocity limit. */
+  velocityNow(): { mint: number; burn: number; max: number; windowMinutes: number } {
+    const now = Date.parse(this.nowIso());
+    const all = [...this.requests.values()];
+    return { mint: velocity(all, "MINT", now, this.anomaly), burn: velocity(all, "REDEEM", now, this.anomaly), max: this.anomaly.velocityMax, windowMinutes: this.anomaly.windowMinutes };
+  }
+
+  /**
+   * Kill switch: stops intake AND approvals (every approval re-runs the
+   * "intake" pre-check), so nothing new is signed or sent to a ledger.
+   * Pausing is always allowed (fail closed).
+   */
+  killSwitch(s: Actor, reason: string): void {
+    this.requireEnt(s, "KILL_SWITCH");
+    const why = String(reason ?? "").trim().slice(0, 200);
+    if (why.length < 4) throw new HttpError(400, "REASON_REQUIRED", "請填寫暫停原因（至少 4 字）");
+    if (this.intakePaused) throw new HttpError(409, "ALREADY_PAUSED", "系統已在暫停狀態");
+    this.intakePaused = true;
+    this.pauseReason = `緊急暫停（${s.name}）：${why}`;
+    this.pause = { manual: true, by: `${s.name}（${s.empId}）`, at: this.nowIso() };
+    this.audit.append({ actor: s.empId, actorName: s.name, role: s.role, action: "KILL_SWITCH_ON", result: "ALERT", detail: why, ip: s.ip });
+  }
+
+  /** Resume only after a fresh reconciliation shows the invariant holds. */
+  async resume(s: Actor, reason: string): Promise<void> {
+    this.requireEnt(s, "KILL_SWITCH");
+    const why = String(reason ?? "").trim().slice(0, 200);
+    if (why.length < 4) throw new HttpError(400, "REASON_REQUIRED", "請填寫恢復原因（至少 4 字）");
+    if (!this.intakePaused) throw new HttpError(409, "NOT_PAUSED", "系統未暫停");
+    const rec = await this.reconcile();
+    if (!rec.ok) {
+      this.audit.append({ actor: s.empId, actorName: s.name, role: s.role, action: "KILL_SWITCH_OFF", result: "REFUSED", detail: "全域不變量仍不符，不得恢復", ip: s.ip });
+      throw new HttpError(409, "INVARIANT_BROKEN", "全域不變量仍不符，不得恢復受理");
+    }
+    this.intakePaused = false;
+    this.pauseReason = undefined;
+    this.pause = undefined;
+    this.audit.append({ actor: s.empId, actorName: s.name, role: s.role, action: "KILL_SWITCH_OFF", result: "SUCCESS", detail: why, ip: s.ip });
   }
 
   // --- reads ------------------------------------------------------------------

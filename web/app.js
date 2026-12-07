@@ -73,6 +73,7 @@ const S = {
   selected: null,
   audit: { filter: {}, entries: [], total: 0, verify: null, limit: 50 },
   system: null,
+  security: null,
   drawer: null,
   busy: false,
 };
@@ -88,6 +89,7 @@ const ACTION = {
   SESSION_START: "登入成功", SESSION_END: "登出／逾時", REQUEST_MINT: "申請鑄造", REQUEST_ALLOCATE: "申請調撥",
   REQUEST_TRANSFER: "申請轉帳", REQUEST_REDEEM: "申請贖回", REQUEST_CANCEL: "撤回申請", APPROVE: "覆核核准", REJECT: "覆核退回",
   CSI_SIGNED: "CSI 簽章", CHAIN_SUBMIT: "送鏈", SETTLED: "結算完成", SETTLEMENT: "結算", INVARIANT_CHECK: "全域不變量",
+  ANOMALY_DETECTED: "異常偵測", KILL_SWITCH_ON: "緊急暫停", KILL_SWITCH_OFF: "恢復受理",
   AUDIT_VIEW: "檢視稽核軌跡", AUDIT_VERIFY: "驗證雜湊鏈", AUDIT_EXPORT: "匯出 CSV", ACCESS_DENIED: "越權嘗試", SYSTEM_VIEW: "檢視系統設定",
 };
 const ROLE_TAG = { maker: ["經辦", ""], checker: ["覆核主管", "ok"], audit: ["內稽內控", "vio"], admin: ["特權 JIT", "warn"] };
@@ -283,6 +285,7 @@ function tabs() {
   if (e.includes("REQUEST_MINT")) t.push(["ops", "申請作業"]);
   if (e.includes("APPROVE")) t.push(["approvals", "待覆核"]);
   if (e.includes("AUDIT_READ")) t.push(["audit", "稽核軌跡"]);
+  if (e.includes("SECURITY_VIEW")) t.push(["security", "資安監控"]);
   if (e.includes("SYSTEM_VIEW")) t.push(["system", "系統設定"]);
   return t;
 }
@@ -306,6 +309,7 @@ function viewShell() {
     case "approvals": body = viewApprovals(); break;
     case "audit": body = viewAudit(); break;
     case "system": body = viewSystem(); break;
+    case "security": body = viewSecurity(); break;
   }
   return h`
   <header class="top">
@@ -602,6 +606,215 @@ function viewSystem() {
 }
 
 // --------------------------------------------------------------------------
+// security operations dashboard (audit: read-only; admin JIT: + kill switch)
+const SEV = { P1: ["P1 緊急", "bad"], P2: ["P2 高", "bad"], P3: ["P3 中", "warn"], P4: ["P4 低", "mut"] };
+const LEVEL = { 正常: "ok", 注意: "warn", 警戒: "bad", 危急: "bad" };
+const srcTag = (live) => (live ? h`<span class="tag ok" title="本系統即時資料">即時</span>` : h`<span class="tag mut" title="示範用模擬資料；正式環境由 Prometheus／SIEM 提供">模擬</span>`);
+const hhmm = (iso) => new Date(iso).toLocaleTimeString("zh-TW", { timeZone: "Asia/Taipei", hour12: false, hour: "2-digit", minute: "2-digit" });
+const n0 = (v) => Number(v || 0).toLocaleString("en-US");
+
+/** Single-series area sparkline; optional dashed baseline (second series, legend shown by caller). */
+function spark(series, { h: H = 64, baseline, cls = "s1" } = {}) {
+  const W = 300;
+  const vals = series.v;
+  const all = baseline ? vals.concat(baseline.v) : vals;
+  const max = Math.max(1, ...all);
+  const x = (i) => (i / (vals.length - 1)) * W;
+  const y = (v) => H - 4 - (v / max) * (H - 10);
+  const line = (arr) => arr.map((v, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join("");
+  const area = line(vals) + `L${W},${H}L0,${H}Z`;
+  const last = vals.length - 1;
+  return h`<svg class="chart ${cls}" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="近 2 小時趨勢，最新 ${vals[last]}">
+    <line class="grid" x1="0" x2="${W}" y1="${H - 4}" y2="${H - 4}"></line>
+    <path class="ar" d="${area}"></path>
+    ${baseline ? h`<path class="bl" d="${line(baseline.v)}"></path>` : ""}
+    <path class="ln" d="${line(vals)}"></path>
+    <circle class="pt" cx="${x(last)}" cy="${y(vals[last])}" r="4"></circle>
+    ${vals.map((v, i) => h`<rect class="hit" x="${x(i) - W / vals.length / 2}" y="0" width="${W / vals.length}" height="${H}"><title>${hhmm(series.t[i])}　${n0(v)}${baseline ? `（基準 ${n0(baseline.v[i])}）` : ""}</title></rect>`)}
+  </svg>
+  <div class="axis small muted"><span>${hhmm(series.t[0])}</span><span>${hhmm(series.t[last])}</span></div>`;
+}
+
+/** Horizontal meter (value vs max), SVG so it works under the strict CSP. */
+function meter(value, max, cls = "") {
+  const pct = Math.max(0, Math.min(1, max ? value / max : 0));
+  return h`<svg class="meter ${cls}" viewBox="0 0 100 8" preserveAspectRatio="none" role="img" aria-label="${Math.round(pct * 100)}%"><rect class="tr" x="0" y="0" width="100" height="8" rx="4"></rect><rect class="fl" x="0" y="0" width="${(pct * 100).toFixed(1)}" height="8" rx="4"></rect></svg>`;
+}
+
+function secHead(id, title, live, extra = "") {
+  return h`<div class="row sec-h" id="${id}"><h3>${title}</h3>${srcTag(live)}<span class="spacer"></span>${extra}</div>`;
+}
+
+function viewSecurity() {
+  const d = S.security;
+  if (!d) return h`<p class="muted">載入中…</p>`;
+  const isAdmin = S.session.entitlements.includes("KILL_SWITCH");
+  const k = d.killSwitch;
+  const net = d.network, sys = d.system, idn = d.identity, keys = d.keys, led = d.ledger, slo = d.slo;
+  const loginFail = idn.firstFactorFail + idn.otpFail;
+  const falcoBad = sys.falco.filter((f) => f.priority === "Critical" || f.priority === "Error").length;
+  const vulnC = sys.trivy.images.reduce((a, i) => a + i.critical, 0), vulnH = sys.trivy.images.reduce((a, i) => a + i.high, 0);
+  const certMin = Math.min(...sys.certs.map((c) => c.daysLeft));
+  const budgetLeft = Math.max(0, slo.budgetSec - slo.usedSec);
+  const openInc = d.incidents.filter((i) => i.status !== "已結案" && i.status !== "已恢復");
+  const vel = led.velocity;
+
+  return h`
+  <div class="sec-top grid">
+    <div class="card posture ${LEVEL[d.posture.level]}">
+      <div class="lbl">整體資安態勢 ${srcTag(true)}</div>
+      <div class="row"><div class="score num">${d.posture.score}</div><div><span class="tag ${LEVEL[d.posture.level]}">${d.posture.level === "正常" ? "✓" : "⚠"} ${d.posture.level}</span>
+        <div class="small muted mt-xs">更新 ${tpe(d.generatedAt)}・每 15 秒自動更新</div></div></div>
+      ${d.posture.reasons.length ? h`<ul class="reasons small">${d.posture.reasons.map((r) => h`<li>${r}</li>`)}</ul>` : h`<p class="small muted">無扣分項目</p>`}
+    </div>
+    <div class="card kill ${k.paused ? "on" : ""}">
+      <div class="lbl">緊急暫停（Kill switch 第 1 級）${srcTag(true)}</div>
+      <div class="val">${k.paused ? (k.manual ? "⛔ 已人工暫停" : "⛔ 系統自動暫停") : "● 正常受理"}</div>
+      <div class="small muted">${k.paused ? h`${k.reason}<br>${k.by ?? ""}・${k.at ? tpe(k.at) : ""}` : "暫停後新申請與覆核一律拒絕，不再簽章、不再送鏈。"}</div>
+      <div class="small muted mt-xs">第 2 級暫停 Relayer、第 3 級 Daml 凍結，依事件應變手冊由維運執行。</div>
+      ${isAdmin ? h`<form id="f-kill" class="row mt" autocomplete="off">
+          <input id="kill-reason" maxlength="200" placeholder="${k.paused ? "恢復原因（須對帳一致）" : "暫停原因，例如：疑似金鑰外洩"}" required>
+          <button class="btn ${k.paused ? "ok" : "bad"} sm" type="submit" data-mode="${k.paused ? "resume" : "pause"}">${k.paused ? "恢復受理" : "啟動緊急暫停"}</button>
+        </form>` : h`<div class="small muted mt">僅 JIT 系統管理員可操作；恢復前系統會重新對帳。</div>`}
+    </div>
+  </div>
+
+  <div class="grid g4 mt">
+    <div class="card kpi"><div class="lbl">未結資安事件</div><div class="val num">${openInc.length}</div><div class="sub">P1／P2：${openInc.filter((i) => i.sev === "P1" || i.sev === "P2").length} 件</div></div>
+    <div class="card kpi"><div class="lbl">WAF 攔截（2 小時）</div><div class="val num">${n0(net.waf.blocked2h)}</div><div class="sub">24 小時 ${n0(net.waf.blocked24h)}</div></div>
+    <div class="card kpi ${loginFail >= 10 ? "bad" : ""}"><div class="lbl">登入失敗（24 小時）</div><div class="val num">${loginFail}</div><div class="sub">職能分離違規 ${idn.sod}・越權 ${idn.accessDenied}</div></div>
+    <div class="card kpi ${slo.usedSec > slo.budgetSec ? "bad" : "ok"}"><div class="lbl">錯誤預算剩餘（99.999%）</div><div class="val num">${budgetLeft.toFixed(1)} 秒</div><div class="sub">30 天預算 ${slo.budgetSec} 秒・已用 ${slo.usedSec} 秒</div></div>
+  </div>
+
+  <nav class="chips mt" aria-label="區段">
+    ${[["sec-inc", "事件處理"], ["sec-net", "網路與邊界"], ["sec-sys", "工作負載"], ["sec-id", "身分與存取"], ["sec-key", "金鑰與簽章"], ["sec-led", "交易與帳本"], ["sec-slo", "SLO"]].map(([id, l]) => h`<a class="chip" href="#${id}">${l}</a>`)}
+  </nav>
+
+  <div class="card">
+    ${secHead("sec-inc", "事件處理", true, h`<span class="small muted">稽核告警為即時；INC-SIM 為模擬 SOC 工單</span>`)}
+    <ul class="evlist">${d.incidents.map((i) => h`<li><div class="row"><span class="tag ${SEV[i.sev][1]}">${SEV[i.sev][0]}</span><b>${i.title}</b><span class="spacer"></span><span class="tag ${i.status === "已結案" || i.status === "已恢復" ? "ok" : "warn"}">${i.status}</span></div>
+      <div class="small muted"><span class="mono">${i.id}</span>・${i.source} ${srcTag(i.live)}・${tpe(i.opened)}${i.note ? `・${i.note}` : ""}</div></li>`)}</ul>
+  </div>
+
+  <div class="card">
+    ${secHead("sec-net", "網路與邊界：WAF・DDoS・Ingress・東西向", false)}
+    <div class="grid g2">
+      <div><div class="lbl2">WAF 攔截次數（每 5 分鐘）</div>${spark(net.waf.series, { cls: "s-warn" })}
+        <table class="mini mt"><tbody>${net.waf.topRules.map((r) => h`<tr><td class="mono">${r.id}</td><td>${r.name}</td><td class="right num">${n0(r.hits)}</td></tr>`)}</tbody></table></div>
+      <div><div class="lbl2">Ingress 請求量（每 5 分鐘）<span class="legend"><i class="sw s1"></i>實際 <i class="sw bl"></i>基準</span></div>${spark(net.ingress.series, { baseline: net.ingress.baseline })}
+        <dl class="kv mt"><dt>流量異常區段</dt><dd>${net.ingress.anomalies} 個（> 基準 1.8 倍）</dd><dt>DDoS</dt><dd><span class="tag ok">${net.waf.ddos.status}</span> 24h 緩解 ${net.waf.ddos.mitigated24h} 次・峰值 ${net.waf.ddos.peakGbps} Gbps</dd>
+        <dt>地理封鎖／限流</dt><dd>${n0(net.ingress.geoBlocked)}／${n0(net.ingress.rateLimited)}</dd><dt>TLS 交握失敗</dt><dd>${n0(net.ingress.tlsHandshakeFail)}</dd></dl></div>
+    </div>
+    <div class="grid g2 mt">
+      <div><div class="lbl2">東西向 NetworkPolicy 拒絕（2 小時 ${n0(net.eastWest.denies2h)} 次）</div>
+        <ul class="evlist">${net.eastWest.topDenies.map((x) => h`<li><div class="row"><span class="mono small">${x.from} → ${x.to}</span><span class="spacer"></span><span class="tag ${x.count ? "warn" : "mut"}">${x.count} 次</span></div><div class="small muted">${x.port}・${x.note}</div></li>`)}</ul></div>
+      <div><div class="lbl2">網路分區防火牆（24 小時）</div>
+        <table class="mini"><thead><tr><th>分區</th><th class="right">允許</th><th class="right">拒絕</th></tr></thead><tbody>
+        ${net.zones.map((z) => h`<tr><td><b>${z.zone}</b> ${z.name}</td><td class="right num">${n0(z.allow)}</td><td class="right num ${z.deny > 100 ? "t-warn" : ""}">${n0(z.deny)}</td></tr>`)}
+        </tbody></table></div>
+    </div>
+  </div>
+
+  <div class="card">
+    ${secHead("sec-sys", "工作負載：節點・Pod・Falco・弱點・憑證", false)}
+    <div class="tbl-wrap"><table class="mini"><thead><tr><th>站點</th><th>RKE2 節點</th><th class="right">Pod 執行／Pending／CrashLoop</th><th>CPU</th><th>記憶體</th></tr></thead><tbody>
+    ${sys.sites.map((x) => h`<tr><td><b>${x.site}</b></td><td><span class="tag ${x.nodes.ready === x.nodes.total ? "ok" : "bad"}">${x.nodes.ready}/${x.nodes.total} Ready</span></td>
+      <td class="right num">${x.pods.running}／${x.pods.pending}／<span class="${x.pods.crashLoop ? "t-warn" : ""}">${x.pods.crashLoop}</span></td>
+      <td class="nowrap">${meter(x.cpu, 100)}<span class="small num">${x.cpu}%</span></td><td class="nowrap">${meter(x.mem, 100)}<span class="small num">${x.mem}%</span></td></tr>`)}
+    </tbody></table></div>
+    <div class="grid g2 mt">
+      <div><div class="lbl2">Falco 執行期告警</div><ul class="evlist">
+        ${sys.falco.map((f) => h`<li><span class="tag ${f.priority === "Critical" ? "bad" : f.priority === "Warning" ? "warn" : "mut"}">${f.priority}</span> <b>${f.rule}</b><div class="small muted">${tpe(f.ts)}・${f.pod}・${f.node}</div></li>`)}
+      </ul></div>
+      <div><div class="lbl2">映像檔弱點（Trivy）：Critical ${vulnC}・High ${vulnH}</div>
+        <div class="tbl-wrap"><table class="mini"><thead><tr><th>映像檔</th><th class="right">Crit.</th><th class="right">High</th><th class="right">Med.</th></tr></thead><tbody>
+        ${sys.trivy.images.map((i) => h`<tr><td class="mono small">${i.image}</td><td class="right num ${i.critical ? "t-bad" : ""}">${i.critical}</td><td class="right num ${i.high ? "t-warn" : ""}">${i.high}</td><td class="right num">${i.medium}</td></tr>`)}
+        </tbody></table></div>
+        <div class="lbl2 mt">憑證到期（最近 ${certMin} 天）</div>
+        <table class="mini"><tbody>${sys.certs.map((c) => h`<tr><td>${c.name}</td><td class="right"><span class="tag ${c.daysLeft <= 14 ? "bad" : c.daysLeft <= 45 ? "warn" : "ok"}">${c.daysLeft} 天</span></td></tr>`)}</tbody></table></div>
+    </div>
+  </div>
+
+  <div class="card">
+    ${secHead("sec-id", "身分與存取：登入・PAM・JIT・職能分離（24 小時）", true)}
+    <div class="grid g4">
+      <div class="mstat"><div class="lbl">AD／IC 卡失敗</div><div class="num big">${idn.firstFactorFail}</div></div>
+      <div class="mstat"><div class="lbl">OTP 失敗</div><div class="num big">${idn.otpFail}</div></div>
+      <div class="mstat"><div class="lbl">PAM 拒絕（無群組／停用／查無）</div><div class="num big">${idn.pam.NO_GROUP}／${idn.pam.PAM_DISABLED}／${idn.pam.PAM_NOT_FOUND}</div></div>
+      <div class="mstat ${idn.sod ? "bad" : ""}"><div class="lbl">職能分離違規</div><div class="num big">${idn.sod}</div></div>
+    </div>
+    <div class="grid g2 mt">
+      <div><div class="lbl2">線上工作階段</div><dl class="kv">
+        ${["maker", "checker", "audit", "admin"].map((r) => h`<dt>${ROLE_TAG[r][0]}</dt><dd class="num">${idn.sessions[r] ?? 0}</dd>`)}
+        <dt>JIT 明細</dt><dd>${idn.jitActive.length ? idn.jitActive.map((j) => h`<div>${j.name}（${j.empId}）・${j.reason ?? ""}・剩 ${Math.max(0, Math.round((j.expiresAt - Date.now()) / 60000))} 分</div>`) : "無"}</dd>
+        <dt>今日 JIT 次數</dt><dd class="num">${idn.jitStarted}</dd><dt>成功登入</dt><dd class="num">${idn.loginsOk}</dd></dl></div>
+      <div><div class="lbl2">最近拒絕事件</div>${idn.recent.length ? h`<ul class="evlist">${idn.recent.map((e) => h`<li><span class="tag bad">${ACTION[e.action] || e.action}</span> <span class="mono">${e.actor}</span><div class="small muted">${tpe(e.ts)}・${e.detail || ""}${e.ip ? `・${e.ip}` : ""}</div></li>`)}</ul>` : h`<p class="muted small">無</p>`}</div>
+    </div>
+  </div>
+
+  <div class="card">
+    ${secHead("sec-key", "金鑰與簽章：HSM（PKCS#11）", false, h`<span class="small muted">本服務簽章金鑰：${keys.signer.kind}</span>`)}
+    <div class="grid g2">
+      <div><div class="lbl2">簽章次數（每 5 分鐘）</div>${spark(keys.series, { cls: "s2" })}
+        <dl class="kv mt"><dt>管理金鑰使用（30 天）</dt><dd><span class="tag ${keys.adminKey.uses30d ? "bad" : "ok"}">${keys.adminKey.uses30d} 次</span></dd>
+        <dt>最近一次</dt><dd>${tpe(keys.adminKey.lastUse)}・${keys.adminKey.lastTicket}</dd><dt>政策</dt><dd>${keys.adminKey.policy}</dd></dl></div>
+      <div class="tbl-wrap"><table class="mini"><thead><tr><th>HSM</th><th>狀態</th><th class="right">簽章/分</th><th class="right">失敗 24h</th><th class="right">p99</th></tr></thead><tbody>
+        ${keys.hsm.map((x) => h`<tr><td><b class="mono">${x.id}</b><div class="small muted">${x.site}・${x.role}</div></td><td><span class="tag ok">${x.status}</span></td><td class="right num">${x.signPerMin}</td><td class="right num ${x.errors24h ? "t-warn" : ""}">${x.errors24h}</td><td class="right num nowrap">${x.p99ms} ms</td></tr>`)}
+      </tbody></table></div>
+    </div>
+  </div>
+
+  <div class="card">
+    ${secHead("sec-led", "交易行為・帳本與資料：不變量、鑄造／銷毀異常、稽核雜湊鏈", true)}
+    <div class="grid g4">
+      <div class="mstat ${led.reconciliation.ok ? "ok" : "bad"}"><div class="lbl">流通量 ＝ 存款負債</div><div class="big">${led.reconciliation.ok ? "✓ 一致" : "✗ 不符"}</div><div class="small muted">${twdShort(led.reconciliation.totalSupply)}${led.reconciliation.ok ? "" : `・差額 ${twd(led.reconciliation.diff)}`}</div></div>
+      <div class="mstat ${led.auditChain.ok ? "ok" : "bad"}"><div class="lbl">稽核雜湊鏈</div><div class="big">${led.auditChain.ok ? "✓ 完整" : `✗ 第 ${led.auditChain.brokenAt} 筆斷裂`}</div><div class="small muted">${led.auditChain.checked} 筆・<code>${short(led.auditChain.head, 6)}</code></div></div>
+      <div class="mstat"><div class="lbl">${vel.windowMinutes} 分鐘鑄造量／上限</div>${meter(vel.mint, vel.max, vel.mint > vel.max * 0.8 ? "warn" : "")}<div class="small num">${twdShort(vel.mint)}／${twdShort(vel.max)}</div></div>
+      <div class="mstat"><div class="lbl">${vel.windowMinutes} 分鐘銷毀量／上限</div>${meter(vel.burn, vel.max, vel.burn > vel.max * 0.8 ? "warn" : "")}<div class="small num">${twdShort(vel.burn)}／${twdShort(vel.max)}</div></div>
+    </div>
+    <div class="grid g2 mt">
+      <div><div class="lbl2">異常偵測規則</div><ul class="rules small">
+        <li>速率：${vel.windowMinutes} 分鐘內鑄造或銷毀總額 ≤ ${twdShort(vel.max)}（申請與覆核時各檢查一次）</li>
+        <li>重複參考：${led.anomalyRules.duplicateWindowMinutes} 分鐘內相同路徑、金額、用途即拒絕</li>
+        <li>連續申請：同一經辦 ${led.anomalyRules.makerBurstWindowMinutes} 分鐘內 ≤ ${led.anomalyRules.makerBurstMax} 筆</li>
+        <li>不變量不符：自動暫停受理並告警（P1）</li></ul>
+        <div class="lbl2 mt">最近異常</div>${led.anomalies.length ? h`<ul class="evlist">${led.anomalies.map((a) => h`<li><span class="tag bad">${ACTION[a.action] || a.action}</span> ${a.chain ? chainTag(a.chain) : ""} <span class="mono">${a.actor}</span><div class="small muted">${tpe(a.ts)}・${a.detail || ""}</div></li>`)}</ul>` : h`<p class="muted small">24 小時內無異常</p>`}</div>
+      <div><div class="lbl2">帳本 Adapter ${srcTag(true)}</div>
+        <table class="mini"><tbody>${led.chains.map((c) => h`<tr><td>${chainTag(c.chain)} <span class="small">${c.network}</span></td><td class="num nowrap">高度 ${c.height}</td><td class="right"><span class="tag ${c.healthy ? "ok" : "bad"}">${c.healthy ? "正常" : "異常"}</span></td></tr>`)}</tbody></table>
+        <div class="lbl2 mt">Canton 節點（雙站）${srcTag(false)}</div>
+        <table class="mini"><tbody>${led.cantonNodes.map((c) => h`<tr><td>${c.node}<div class="small muted">${c.site}</div></td><td class="num nowrap">延遲 ${c.lagMs} ms</td><td class="right"><span class="tag ${c.status === "正常" ? "ok" : "mut"}">${c.status}</span></td></tr>`)}</tbody></table></div>
+    </div>
+  </div>
+
+  <div class="card">
+    ${secHead("sec-slo", `SLO：可用性 ${slo.target}%（${slo.windowDays} 天）`, false)}
+    <div class="grid g4">
+      <div class="mstat"><div class="lbl">${slo.windowDays} 天可用性</div><div class="num big">${slo.availability.toFixed(5)}%</div></div>
+      <div class="mstat"><div class="lbl">錯誤預算 ${slo.budgetSec} 秒</div>${meter(slo.usedSec, slo.budgetSec, slo.usedSec > slo.budgetSec * 0.75 ? "warn" : "")}<div class="small num">已用 ${slo.usedSec} 秒・剩 ${budgetLeft.toFixed(1)} 秒</div></div>
+      <div class="mstat ${slo.burn1h > 14.4 ? "bad" : ""}"><div class="lbl">燃燒率 1h／6h</div><div class="num big">${slo.burn1h}×／${slo.burn6h}×</div><div class="small muted">告警門檻 14.4×（1h）、6×（6h）</div></div>
+      <div class="mstat"><div class="lbl">結算延遲 p99</div><div class="num big">${(slo.settlementP99ms / 1000).toFixed(1)} 秒</div><div class="small muted">目標 ≤ ${slo.settlementTargetMs / 1000} 秒</div></div>
+    </div>
+    <p class="small muted mt">99.999% 代表每 30 天停機不得超過約 26 秒；需雙站 Active/Standby、無單點故障與自動切換，計畫性維護亦須零停機（滾動更新）。</p>
+  </div>
+
+  <p class="small muted">「模擬」區塊為示範資料；正式環境由 Prometheus、Loki、Falco、Trivy Operator、HSM／Signer 指標與 Wazuh（或行內 SIEM）提供，Grafana 儀表板與告警規則見 deploy/security。</p>`;
+}
+
+async function killSwitch(e) {
+  e.preventDefault();
+  const btn = e.submitter || e.target.querySelector("button");
+  const action = btn.dataset.mode;
+  const reason = $("#kill-reason").value.trim();
+  try {
+    await api("/api/security/kill-switch", { method: "POST", body: { action, reason } });
+    toast(action === "pause" ? "已啟動緊急暫停" : "已恢復受理");
+  } catch (err) {
+    toast(err.message);
+  }
+  load();
+}
+
+// --------------------------------------------------------------------------
 // request drawer
 function viewDrawer() {
   const r = S.requests.find((x) => x.id === S.drawer) || S.overview?.recent.find((x) => x.id === S.drawer);
@@ -631,6 +844,7 @@ async function load() {
     if (e.some((x) => x.startsWith("REQUEST_") || x === "APPROVE")) jobs.push(api("/api/requests").then((r) => (S.requests = r.requests)));
     if (S.tab === "audit") jobs.push(loadAudit());
     if (S.tab === "system") jobs.push(api("/api/system").then((s) => (S.system = s)));
+    if (S.tab === "security") jobs.push(api("/api/security/overview").then((s) => (S.security = s)));
     await Promise.all(jobs);
   } catch (err) {
     if (err.status !== 401) toast(err.message);
@@ -699,6 +913,7 @@ root.addEventListener("submit", (ev) => {
     case "f-jit": return doJit(ev);
     case "f-req": return submitRequest(ev);
     case "f-approve": return approve(ev);
+    case "f-kill": return killSwitch(ev);
     case "f-audit": {
       ev.preventDefault();
       S.audit.filter = { action: $("#a-action").value, result: $("#a-result").value, actor: $("#a-actor").value.trim(), q: $("#a-q").value.trim() };

@@ -5,7 +5,8 @@
 1. **行員登入**：員工代號 + AD 密碼或行員 IC 卡 → OTP → 向 PAM 取得在職狀態與群組 → 對應系統角色；無群組、停用、職能分離衝突即拒絕；系統管理員需 JIT（≤ 2 小時）。
 2. **雙人控管主控台**：經辦申請鑄造、總行→分行調撥、錢包間轉帳、贖回；即時預檢；覆核主管以第二因子核准；託管錢包同時顯示 Besu 與 Canton 餘額。
 3. **稽核軌跡**：SHA-256 雜湊鏈，含登入、拒絕、檢視、匯出；一鍵驗證；CSV 匯出（Excel 可直接開啟中文）。
-4. **多鏈後端**：Chain Router 依 CSI 的 `chain` 欄位分流到 Besu（EVM）或 Canton（Daml）；同一把銀行金鑰簽 EIP-712；全域不變量「Besu + Canton 流通量 = 存款負債」。
+4. **資安監控與防護**：「資安監控」分頁（稽核員、JIT 管理員）彙整網路、工作負載、身分、金鑰、交易行為、帳本、SLO 99.999% 與事件；鑄造／銷毀異常偵測（速率、重複參考、經辦連續申請）；Kill switch 緊急暫停；Prometheus 指標與 Grafana／Falco／Wazuh 設定即程式碼。
+5. **多鏈後端**：Chain Router 依 CSI 的 `chain` 欄位分流到 Besu（EVM）或 Canton（Daml）；同一把銀行金鑰簽 EIP-712；全域不變量「Besu + Canton 流通量 = 存款負債」。
 
 > 示範用途：銀行、人員、錢包、PAM 群組均為虛構，不連任何真實系統。
 
@@ -22,8 +23,8 @@ npm run start:dev          # http://localhost:8080
 |---|---|---|
 | 1000101 | 資金調度部 經辦 | 申請作業 |
 | 1000102 | 資金調度部 覆核主管 | 待覆核、核准送鏈 |
-| 1000201 | 內稽內控 稽核員 | 稽核軌跡、驗證、匯出 CSV |
-| 1000301 | 系統管理員 | 需申請 JIT，只能檢視設定 |
+| 1000201 | 內稽內控 稽核員 | 稽核軌跡、驗證、匯出 CSV、資安監控（唯讀） |
+| 1000301 | 系統管理員 | 需申請 JIT；檢視設定、資安監控、Kill switch |
 | 1000401 | 分行理專 | 拒絕：PAM 無 TWD-TD 群組 |
 | 1000501 | 已調職 | 拒絕：PAM 帳號停用 |
 | 1000601 | 同時具 Maker 與 Checker | 拒絕：職能分離衝突 |
@@ -35,6 +36,8 @@ npm run start:dev          # http://localhost:8080
 | ![](docs/screenshots/01-login.png) | ![](docs/screenshots/03-pam.png) | ![](docs/screenshots/07-maker-mint.png) |
 | **覆核核准並結算** | **稽核軌跡** | **職能分離拒絕** |
 | ![](docs/screenshots/12-approved-settled.png) | ![](docs/screenshots/13-audit-trail.png) | ![](docs/screenshots/06-denied-sod.png) |
+| **資安監控** | **Kill switch 緊急暫停** | **重複參考遭攔截** |
+| ![](docs/screenshots/16a-security-top.png) | ![](docs/screenshots/17-security-kill-switch.png) | ![](docs/screenshots/08b-maker-refused-duplicate.png) |
 
 更新截圖：啟動服務後執行 `npm run screenshots -- http://localhost:8080 docs/screenshots 768`（需 Playwright）。
 
@@ -45,12 +48,15 @@ npm run start:dev          # http://localhost:8080
 | `src/auth/` | 登入流程、TOTP、可插拔 PAM（mock／HTTP）、群組→角色、Session、JIT |
 | `src/domain/` | Maker/Checker 狀態機、預檢、託管錢包、核心存款系統（mock）、對帳 |
 | `src/audit/` | 雜湊鏈稽核軌跡、CSV 匯出 |
+| `src/security/` | 異常偵測規則、Prometheus 指標、資安總覽 API、基礎設施模擬遙測 |
 | `src/chains/` | CSI v2、簽章、Chain Router、Besu／Canton 模擬與實鏈 adapter |
 | `web/` | 前端（繁中、RWD、無建置步驟、嚴格 CSP） |
 | `daml/` | Canton `DepositToken` Daml 套件與 Daml Script 測試 |
 | `contracts/` | Besu `Token`／`SettlementConsumer`／`KeyRegistry` 與 forge 測試 |
 | `canton-localnet/` | Canton LocalNet（私有同步器、node-hosted parties） |
 | `deploy/gcp/` | Cloud Run + IAP 部署腳本 |
+| `deploy/rke2/` | 地端 RKE2 Kustomize 清單（含 Traefik 防護 middleware） |
+| `deploy/security/` | Prometheus 告警、Grafana 儀表板（as code）、Falco、Wazuh、Alloy／Loki 設定 |
 | `docs/` | 架構、PAM 串接、資安檢核、GCP 部署手冊 |
 
 ## 執行鏈模式
@@ -84,6 +90,7 @@ CI（`.github/workflows/ci.yml`）另跑 Daml 建置與測試、forge 測試、S
 - [資安檢核與弱點掃描](docs/SECURITY-REVIEW.md)
 - [GCP 部署手冊](docs/GCP-DEPLOYMENT.md)
 - [地端部署手冊（RKE2）](docs/ONPREM-RKE2.md)
+- [資安監控與攻擊防護](docs/SECURITY-MONITORING.md)
 
 ## 授權
 

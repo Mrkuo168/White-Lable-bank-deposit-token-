@@ -14,6 +14,12 @@ export interface AppConfig {
   otpSeed: string;
   bankSignerKey?: string;
   coreReserveTwd: number;
+  /** Bearer token for GET /metrics (Prometheus). Unset: no metrics listener is started. */
+  metricsToken?: string;
+  /** Separate port for /metrics, never routed by the Ingress. */
+  metricsPort: number;
+  /** Mirror every audit entry to stdout as one JSON line (for Loki / Wazuh / SIEM). */
+  auditStdout: boolean;
   besu: {
     mode: "sim" | "live";
     chainId: number;
@@ -84,6 +90,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     otpSeed,
     bankSignerKey: env.BANK_SIGNER_KEY?.trim() || undefined,
     coreReserveTwd: Number(env.CORE_RESERVE_TWD || 50_000_000_000),
+    metricsToken: env.METRICS_TOKEN?.trim() || undefined,
+    metricsPort: Number(env.METRICS_PORT || 9464),
+    auditStdout: bool(env.AUDIT_STDOUT, true),
     besu: {
       mode: besuMode,
       chainId: Number(env.BESU_CHAIN_ID || 70924),

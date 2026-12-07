@@ -1,0 +1,105 @@
+<!--
+  Wazuh custom rules for the TWD-TD audit stream (one JSON object per line,
+  "type":"twdtd.audit"), forwarded by Fluent Bit (wazuh/fluent-bit-twdtd.conf).
+  Install: /var/ossec/etc/rules/twdtd_rules.xml on the Wazuh manager, then restart.
+  Rule ids 100500-100549 are reserved for TWD-TD.
+-->
+<group name="twdtd,">
+
+  <rule id="100500" level="0">
+    <decoded_as>json</decoded_as>
+    <field name="type">^twdtd.audit$</field>
+    <description>TWD-TD audit event</description>
+  </rule>
+
+  <rule id="100501" level="5">
+    <if_sid>100500</if_sid>
+    <field name="action">^LOGIN_FIRST_FACTOR$|^LOGIN_OTP$</field>
+    <field name="result">^REFUSED$</field>
+    <description>TWD-TD: login factor failed for $(actor) from $(ip)</description>
+    <mitre><id>T1110</id></mitre>
+    <group>authentication_failed,pci_dss_10.2.4,</group>
+  </rule>
+
+  <rule id="100502" level="10" frequency="5" timeframe="300">
+    <if_matched_sid>100501</if_matched_sid>
+    <same_field>ip</same_field>
+    <description>TWD-TD: repeated login failures from $(ip) (UC-04: brute force / password spraying)</description>
+    <mitre><id>T1110.003</id></mitre>
+    <group>authentication_failures,</group>
+  </rule>
+
+  <rule id="100503" level="8">
+    <if_sid>100500</if_sid>
+    <field name="action">^LOGIN_PAM$</field>
+    <field name="result">^REFUSED$</field>
+    <description>TWD-TD: PAM refused login for $(actor): $(detail)</description>
+    <mitre><id>T1078</id></mitre>
+  </rule>
+
+  <rule id="100504" level="10">
+    <if_sid>100503</if_sid>
+    <field name="detail">SOD_CONFLICT</field>
+    <description>TWD-TD: segregation-of-duties conflict for $(actor)</description>
+    <mitre><id>T1078</id></mitre>
+  </rule>
+
+  <rule id="100505" level="10">
+    <if_sid>100500</if_sid>
+    <field name="action">^APPROVE$</field>
+    <field name="result">^REFUSED$</field>
+    <description>TWD-TD: approval refused for $(actor): $(detail)</description>
+  </rule>
+
+  <rule id="100506" level="9">
+    <if_sid>100500</if_sid>
+    <field name="action">^ACCESS_DENIED$</field>
+    <description>TWD-TD: privilege escalation attempt by $(actor): $(detail)</description>
+    <mitre><id>T1068</id></mitre>
+  </rule>
+
+  <rule id="100507" level="7">
+    <if_sid>100500</if_sid>
+    <field name="action">^SESSION_START$</field>
+    <field name="role">^admin$</field>
+    <description>TWD-TD: privileged JIT session started by $(actor)</description>
+    <mitre><id>T1078.003</id></mitre>
+  </rule>
+
+  <rule id="100508" level="12">
+    <if_sid>100500</if_sid>
+    <field name="action">^ANOMALY_DETECTED$</field>
+    <description>TWD-TD: mint/burn anomaly: $(detail)</description>
+    <mitre><id>T1565</id></mitre>
+  </rule>
+
+  <rule id="100509" level="15">
+    <if_sid>100500</if_sid>
+    <field name="action">^INVARIANT_CHECK$</field>
+    <field name="result">^ALERT$</field>
+    <description>TWD-TD: token supply does not match deposit liability, intake paused</description>
+    <mitre><id>T1565.001</id></mitre>
+  </rule>
+
+  <rule id="100510" level="15">
+    <if_sid>100500</if_sid>
+    <field name="action">^AUDIT_VERIFY$</field>
+    <field name="result">^ALERT$</field>
+    <description>TWD-TD: audit hash chain broken</description>
+    <mitre><id>T1565.001</id></mitre>
+  </rule>
+
+  <rule id="100511" level="14">
+    <if_sid>100500</if_sid>
+    <field name="action">^KILL_SWITCH_ON$</field>
+    <description>TWD-TD: kill switch engaged by $(actor): $(detail)</description>
+  </rule>
+
+  <rule id="100512" level="8">
+    <if_sid>100500</if_sid>
+    <field name="action">^AUDIT_EXPORT$</field>
+    <description>TWD-TD: audit trail exported by $(actor)</description>
+    <mitre><id>T1530</id></mitre>
+  </rule>
+
+</group>

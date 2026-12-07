@@ -1,0 +1,23 @@
+# Security monitoring for TWD-TD on RKE2 (rancher-monitoring / kube-prometheus-stack).
+#   kubectl apply -k deploy/security
+# Prereqs: Prometheus Operator CRDs (ServiceMonitor, PrometheusRule), Grafana with the
+# dashboard sidecar (rancher-monitoring watches namespace cattle-dashboards), Loki.
+# Falco, Wazuh and log shipping configs in this folder are applied with their own
+# Helm charts / managers; see docs/SECURITY-MONITORING.md.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - k8s/servicemonitor.yaml
+  - k8s/networkpolicy-metrics.yaml
+  - k8s/prometheusrule.yaml
+generatorOptions:
+  disableNameSuffixHash: true
+configMapGenerator:
+  - name: twdtd-security-dashboard
+    namespace: cattle-dashboards
+    files:
+      - grafana/twdtd-security-dashboard.json
+    options:
+      labels:
+        grafana_dashboard: "1"
+        app.kubernetes.io/part-of: twdtd
