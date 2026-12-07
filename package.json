@@ -1,0 +1,32 @@
+{
+  "name": "demo-bank-deposit-token",
+  "version": "0.1.0",
+  "private": true,
+  "description": "De-branded tokenized deposit demo: PAM login, maker/checker console, hash-chained audit, Besu + Canton chain router",
+  "license": "MIT-0",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "build": "tsc -p tsconfig.build.json",
+    "start": "node dist/server.js",
+    "start:dev": "tsx src/server.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "screenshots": "node scripts/screenshots.mjs"
+  },
+  "dependencies": {
+    "ethers": "^6.17.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.0",
+    "tsx": "^4.21.0",
+    "typescript": "^5.9.0",
+    "vitest": "^5.1.2"
+  },
+  "overrides": {
+    "ws": "^8.23.1"
+  }
+}

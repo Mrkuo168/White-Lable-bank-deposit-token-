@@ -1,0 +1,10 @@
+{
+  "_comment": "Demo Bank custody wallets. `whitelisted` = may receive tokens. Native ids are derived in sim mode, or read from BESU_WALLETS_FILE / CANTON_PARTIES_FILE in live mode.",
+  "wallets": [
+    { "id": "HQ", "name": "總行託管錢包", "kind": "HQ", "whitelisted": true },
+    { "id": "BR-EAST", "name": "東區分行", "kind": "BRANCH", "whitelisted": true },
+    { "id": "BR-WEST", "name": "西區分行", "kind": "BRANCH", "whitelisted": true },
+    { "id": "BR-NORTH", "name": "北區分行", "kind": "BRANCH", "whitelisted": true },
+    { "id": "BR-SOUTH", "name": "南區分行", "kind": "BRANCH", "whitelisted": false, "note": "白名單審核中，暫不可收款" }
+  ]
+}

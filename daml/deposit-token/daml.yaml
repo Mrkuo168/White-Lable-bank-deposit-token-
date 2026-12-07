@@ -1,0 +1,11 @@
+# DepositToken: bank tokenized deposit (TWD-TD) on Canton.
+# Derived from github.com/Jatinp26/Canton_Stablecoin_ref (Account / Holding /
+# SupplyState / KycApproval / AuditEvent). Phase 1 scope: intra-bank, dual
+# issuance with Besu, no cross-chain DvP or cross-bank transfer flow.
+sdk-version: 3.5.1
+name: deposit-token
+version: 0.1.0
+source: daml
+dependencies:
+  - daml-prim
+  - daml-stdlib

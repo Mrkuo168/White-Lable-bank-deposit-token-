@@ -1,0 +1,100 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Third-party actions are pinned to full commit SHAs (tags can be moved).
+permissions:
+  contents: read
+
+jobs:
+  node:
+    name: TypeScript (typecheck, tests, build, audit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - name: Dependency vulnerabilities (fail on high)
+        run: npm audit --audit-level=high
+
+  daml:
+    name: Daml DepositToken (build + script tests)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Install dpm
+        # Download first, then run (no curl | sh); the installer is fetched over TLS from Digital Asset.
+        run: |
+          curl -fsSL --proto '=https' --tlsv1.2 -o "$RUNNER_TEMP/dpm-install.sh" https://get.digitalasset.com/install/install.sh
+          sh "$RUNNER_TEMP/dpm-install.sh"
+          echo "$HOME/.dpm/bin" >> "$GITHUB_PATH"
+      - name: Build DepositToken DAR
+        working-directory: daml/deposit-token
+        run: |
+          dpm install package
+          dpm build
+      - name: Run Daml Script tests
+        working-directory: daml/deposit-token-tests
+        run: |
+          dpm build
+          dpm test
+
+  solidity:
+    name: Solidity (forge test)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+      - name: forge test
+        working-directory: contracts
+        run: forge test -vv
+
+  sast:
+    name: SAST (Semgrep)
+    runs-on: ubuntu-latest
+    container:
+      image: semgrep/semgrep
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Semgrep
+        run: semgrep scan --config p/default --config p/nodejsscan --config p/typescript --config p/secrets --error --metrics=off --exclude node_modules
+
+  secrets:
+    name: Secret scan (gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2.3.9
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  container:
+    name: Container image (build + Trivy)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: docker build -t demo-bank-td:${{ github.sha }} .
+      # Pinned by commit SHA: trivy-action tags were hijacked in March 2026
+      # (CVE-2026-33634); v0.35.0 and Trivy v0.69.3 are the vendor's known-good versions.
+      - uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0
+        with:
+          version: v0.69.3
+          image-ref: demo-bank-td:${{ github.sha }}
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"

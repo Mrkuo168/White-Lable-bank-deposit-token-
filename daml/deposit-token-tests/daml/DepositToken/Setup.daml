@@ -1,0 +1,67 @@
+module DepositToken.Setup where
+
+import Daml.Script
+import DepositToken.Compliance
+import DepositToken.Core
+
+-- | Parties are allocated by the Canton console bootstrap (canton-localnet/)
+-- and passed in with `--input-file`. Option B: all four are hosted on the
+-- bank's participant node.
+data SetupInput = SetupInput with
+    issuer               : Party
+    hq                   : Party
+    branch               : Party
+    regulator            : Party
+    symbol               : Text
+    currency             : Text
+    supplyCap            : Decimal
+    collateralAccountRef : Text
+  deriving (Eq, Show)
+
+data SetupOutput = SetupOutput with
+    config        : ContractId IssuerConfig
+    supply        : ContractId SupplyState
+    hqAccount     : ContractId Account
+    branchAccount : ContractId Account
+    hqKyc         : ContractId KycApproval
+    branchKyc     : ContractId KycApproval
+  deriving (Eq, Show)
+
+setup : SetupInput -> Script SetupOutput
+setup i = do
+  config <- submit i.issuer do
+    createCmd IssuerConfig with
+      issuer = i.issuer; regulator = i.regulator; symbol = i.symbol; currency = i.currency
+      supplyCap = i.supplyCap; collateralAccountRef = i.collateralAccountRef
+  supply <- submit i.issuer do
+    createCmd SupplyState with
+      issuer = i.issuer; regulator = i.regulator; symbol = i.symbol; totalSupply = 0.0
+  hqAccount <- onboard i i.hq
+  branchAccount <- onboard i i.branch
+  hqKyc <- submit i.issuer do createCmd KycApproval with issuer = i.issuer; subject = i.hq
+  branchKyc <- submit i.issuer do createCmd KycApproval with issuer = i.issuer; subject = i.branch
+  pure SetupOutput with config; supply; hqAccount; branchAccount; hqKyc; branchKyc
+
+onboard : SetupInput -> Party -> Script (ContractId Account)
+onboard i owner = do
+  proposal <- submit i.issuer do
+    createCmd AccountProposal with issuer = i.issuer; owner; regulator = i.regulator; symbol = i.symbol
+  submit owner do exerciseCmd proposal AccountProposal_Accept
+
+-- | Onboards one more branch custody wallet (Account + KYC) after `setup`.
+-- LocalNet runs it once per extra branch party.
+data BranchInput = BranchInput with
+    issuer    : Party
+    regulator : Party
+    symbol    : Text
+    branch    : Party
+  deriving (Eq, Show)
+
+onboardBranch : BranchInput -> Script (ContractId Account, ContractId KycApproval)
+onboardBranch b = do
+  proposal <- submit b.issuer do
+    createCmd AccountProposal with
+      issuer = b.issuer; owner = b.branch; regulator = b.regulator; symbol = b.symbol
+  account <- submit b.branch do exerciseCmd proposal AccountProposal_Accept
+  kyc <- submit b.issuer do createCmd KycApproval with issuer = b.issuer; subject = b.branch
+  pure (account, kyc)

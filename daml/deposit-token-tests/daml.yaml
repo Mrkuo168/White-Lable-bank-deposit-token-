@@ -1,0 +1,12 @@
+# Daml Script tests and LocalNet setup. Kept out of the production DAR so the
+# ledger never needs daml-script.
+sdk-version: 3.5.1
+name: deposit-token-tests
+version: 0.1.0
+source: daml
+dependencies:
+  - daml-prim
+  - daml-stdlib
+  - daml-script
+data-dependencies:
+  - ../deposit-token/.daml/dist/deposit-token-0.1.0.dar

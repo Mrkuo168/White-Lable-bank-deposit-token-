@@ -1,0 +1,24 @@
+module DepositToken.Types where
+
+-- | Mirrors the CSI intents of the platform (lib/constants.ts INTENT).
+data SettlementIntent
+  = MintOnly      -- ^ INTENT.MINT_ONLY     (0)
+  | BurnAndMint   -- ^ INTENT.BURN_AND_MINT (1)
+  | BurnOnly      -- ^ INTENT.BURN_ONLY     (2)
+  deriving (Eq, Show)
+
+data AuditKind
+  = AK_Mint
+  | AK_Transfer
+  | AK_Burn
+  | AK_Freeze
+  | AK_Unfreeze
+  deriving (Eq, Show)
+
+describeAuditKind : AuditKind -> Text
+describeAuditKind k = case k of
+  AK_Mint     -> "Mint"
+  AK_Transfer -> "Transfer"
+  AK_Burn     -> "Burn"
+  AK_Freeze   -> "Freeze"
+  AK_Unfreeze -> "Unfreeze"
