@@ -1,0 +1,9 @@
+node_modules/
+.daml/
+canton-localnet/log/
+canton-localnet/*.json
+contracts/out/
+contracts/cache/
+.env
+screenshots/tmp/
+dist/
