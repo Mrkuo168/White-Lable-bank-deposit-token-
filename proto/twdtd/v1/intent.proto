@@ -1,0 +1,42 @@
+// CSI v2 LedgerIntent (SA/SD v4 slide 20). Decision D-4: no chainId, no EIP-712.
+// intentHash = SHA-256(canonical JSON of LedgerIntent) — see src/ports/intent.ts.
+syntax = "proto3";
+package twdtd.v1;
+
+enum IntentType {
+  INTENT_TYPE_UNSPECIFIED = 0;
+  MINT = 1;
+  BURN = 2;
+  TRANSFER = 3;
+  ATOMIC = 4;
+  CONTRACT_CALL = 5;
+}
+
+message IntentLeg {
+  string from = 1;   // empty for MINT
+  string to = 2;     // empty for BURN
+  string amount = 3; // decimal string, never float
+  uint32 scale = 4;
+  string asset = 5;  // optional: multi-asset legs (DvP / PvP)
+}
+
+message ContractCall {
+  string spec_id = 1;
+  string version = 2;
+  string call = 3;
+  map<string, string> args = 4;
+}
+
+message LedgerIntent {
+  string intent_id = 1;          // UUIDv7, global idempotency key
+  string business_ref = 2;
+  IntentType type = 3;
+  string asset = 4;
+  repeated IntentLeg legs = 5;
+  ContractCall contract = 6;
+  string value_time = 7;         // RFC 3339
+  string expires_at = 8;
+  string rule_decision_hash = 9; // compliance pillar decision hash (GL1 proof)
+  repeated string required_capabilities = 10;
+  string memo = 11;
+}

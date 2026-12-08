@@ -1,13 +1,22 @@
-import { HttpError } from "../util.js";
-import { assertAmount, LedgerTx, ProgrammableLedger } from "./ledger.js";
+import type { ContractExecutor, SpecId, TxRef } from "../../ports/contract-spec.js";
+import { HttpError } from "../../util.js";
 
 /**
- * Programmable contracts used by the scenarios. Each holds tokens in its own
- * CONTRACT wallet, so balances are visible on the ledger and the global
- * invariant still counts them. Semantics mirror the PoC contract set
- * (Escrow / AtomicSwap / BatchSettlement / mandate / loan / collateral /
- * issuance / receivable); a live adapter implements the same calls on-chain.
+ * L2 資產與合約 — REFERENCE implementations of the application contract
+ * specs (ESCROW, SWAP, MANDATE, COLLATERAL; LOAN and RECEIVABLE state).
+ * SA/SD v4 slide 23: "PR 7 的 SimContractLedger 作為 golden tests 來源" —
+ * these state machines are the executable specification that the Daml
+ * choices and Solidity contracts must match (test/assets/golden.test.ts).
+ *
+ * Each contract holds tokens in its own on-ledger contract account, so the
+ * global invariant still counts them. Every token movement is one
+ * CONTRACT_CALL intent through the L3 orchestrator (`ContractExecutor`, a
+ * port: this module never imports L3, L1 or a pillar).
  */
+
+export function assertAmount(amount: number, what = "金額"): void {
+  if (!Number.isSafeInteger(amount) || amount <= 0) throw new HttpError(422, "BAD_AMOUNT", `${what}須為正整數`);
+}
 
 export type ContractKind = "ESCROW" | "SWAP" | "MANDATE" | "LOAN" | "COLLATERAL" | "INVEST_RULE" | "CASH_POOL" | "BOND" | "RECEIVABLE";
 
@@ -21,20 +30,30 @@ export interface ContractBase {
   events: Array<{ ts: string; event: string; detail?: string; tx?: string }>;
 }
 
+/** Contract kind → L2 spec id (slide 23). */
+export const SPEC_OF: Record<ContractKind, SpecId> = {
+  ESCROW: "ESCROW", SWAP: "SWAP", MANDATE: "MANDATE", LOAN: "LOAN", COLLATERAL: "COLLATERAL",
+  INVEST_RULE: "MANDATE", CASH_POOL: "POLICY_WRAPPER", BOND: "TOKEN", RECEIVABLE: "RECEIVABLE",
+};
+
 export class ContractRegistry {
   private readonly items = new Map<string, ContractBase>();
   private seq = 0;
 
-  constructor(readonly ledger: ProgrammableLedger, readonly clock: () => Date = () => new Date()) {}
+  constructor(readonly exec: ContractExecutor) {}
 
   now(): Date {
-    return this.clock();
+    return this.exec.now();
   }
 
-  create<T extends ContractBase>(kind: ContractKind, scenario: string | undefined, init: Omit<T, keyof ContractBase>, status = "OPEN"): T {
+  /** One token movement (or an atomic set) as a CONTRACT_CALL of this contract's spec. */
+  async move(c: ContractBase, call: string, legs: Array<{ asset: string; from: string; to: string; amount: number }>, memo: string): Promise<TxRef[]> {
+    return this.exec.call(SPEC_OF[c.kind], call, { contractId: c.id }, legs, memo, c.scenario);
+  }
+
+  async create<T extends ContractBase>(kind: ContractKind, scenario: string | undefined, init: Omit<T, keyof ContractBase>, status = "OPEN"): Promise<T> {
     const id = `${kind.slice(0, 3)}-${String(++this.seq).padStart(4, "0")}`;
-    const wallet = `contract:${id}`;
-    this.ledger.openWallet({ id: wallet, owner: id, kind: "CONTRACT", bank: "-" });
+    const wallet = await this.exec.openContractAccount(id);
     const c = { id, kind, scenario, status, createdAt: this.now().toISOString(), wallet, events: [], ...init } as unknown as T;
     this.items.set(id, c);
     this.event(c, "CREATED");
@@ -47,7 +66,7 @@ export class ContractRegistry {
     return c as T;
   }
 
-  event(c: ContractBase, event: string, detail?: string, tx?: LedgerTx) {
+  event(c: ContractBase, event: string, detail?: string, tx?: TxRef) {
     c.events.push({ ts: this.now().toISOString(), event, detail, tx: tx?.txId });
   }
 
@@ -70,14 +89,14 @@ export interface Escrow extends ContractBase {
 export class EscrowService {
   constructor(private readonly reg: ContractRegistry) {}
 
-  open(p: { scenario?: string; asset: string; amount: number; payer: string; payee: string; conditions: Array<{ name: string; by: string }>; deadline: Date }): Escrow {
+  async open(p: { scenario?: string; asset: string; amount: number; payer: string; payee: string; conditions: Array<{ name: string; by: string }>; deadline: Date }): Promise<Escrow> {
     assertAmount(p.amount);
     if (!p.conditions.length) throw new HttpError(422, "NO_CONDITIONS", "條件式付款至少需一個條件");
-    const e = this.reg.create<Escrow>("ESCROW", p.scenario, {
+    const e = await this.reg.create<Escrow>("ESCROW", p.scenario, {
       asset: p.asset, amount: p.amount, payer: p.payer, payee: p.payee, deadline: p.deadline.toISOString(),
       conditions: Object.fromEntries(p.conditions.map((c) => [c.name, { by: c.by, met: false }])),
     });
-    const tx = this.reg.ledger.transfer(p.asset, p.payer, e.wallet, p.amount, `圈存於條件支付合約 ${e.id}`, p.scenario);
+    const tx = (await this.reg.move(e, "fund", [{ asset: p.asset, from: p.payer, to: e.wallet, amount: p.amount }], `圈存於條件支付合約 ${e.id}`))[0];
     e.status = "FUNDED";
     this.reg.event(e, "FUNDED", undefined, tx);
     return e;
@@ -97,23 +116,23 @@ export class EscrowService {
   }
 
   /** Releases to the payee once every condition is met. Anyone may call it. */
-  release(id: string): LedgerTx {
+  async release(id: string): Promise<TxRef> {
     const e = this.reg.get<Escrow>(id, "ESCROW");
     if (e.status !== "FUNDED") throw new HttpError(409, "ESCROW_CLOSED", `合約狀態為 ${e.status}`);
     const open = Object.entries(e.conditions).filter(([, c]) => !c.met).map(([n]) => n);
     if (open.length) throw new HttpError(409, "CONDITIONS_PENDING", `條件未齊備：${open.join("、")}`);
-    const tx = this.reg.ledger.transfer(e.asset, e.wallet, e.payee, e.amount, `條件齊備，自動撥付 ${e.id}`, e.scenario);
+    const tx = (await this.reg.move(e, "release", [{ asset: e.asset, from: e.wallet, to: e.payee, amount: e.amount }], `條件齊備，自動撥付 ${e.id}`))[0];
     e.status = "RELEASED";
     this.reg.event(e, "RELEASED", undefined, tx);
     return tx;
   }
 
   /** After the deadline, unreleased funds go back to the payer. */
-  refund(id: string): LedgerTx {
+  async refund(id: string): Promise<TxRef> {
     const e = this.reg.get<Escrow>(id, "ESCROW");
     if (e.status !== "FUNDED") throw new HttpError(409, "ESCROW_CLOSED", `合約狀態為 ${e.status}`);
     if (Date.parse(e.deadline) >= this.reg.now().getTime()) throw new HttpError(409, "NOT_EXPIRED", "尚未逾期，不得退款");
-    const tx = this.reg.ledger.transfer(e.asset, e.wallet, e.payer, e.amount, `逾期退還付款方 ${e.id}`, e.scenario);
+    const tx = (await this.reg.move(e, "refund", [{ asset: e.asset, from: e.wallet, to: e.payer, amount: e.amount }], `逾期退還付款方 ${e.id}`))[0];
     e.status = "REFUNDED";
     this.reg.event(e, "REFUNDED", undefined, tx);
     return tx;
@@ -139,42 +158,42 @@ export interface Swap extends ContractBase {
 export class SwapService {
   constructor(private readonly reg: ContractRegistry) {}
 
-  open(p: { scenario?: string; legs: Array<Omit<SwapLeg, "deposited">>; deadline: Date }): Swap {
+  async open(p: { scenario?: string; legs: Array<Omit<SwapLeg, "deposited">>; deadline: Date }): Promise<Swap> {
     if (p.legs.length < 2) throw new HttpError(422, "SWAP_LEGS", "同步交割至少需兩腳");
     p.legs.forEach((l) => assertAmount(l.amount));
     return this.reg.create<Swap>("SWAP", p.scenario, { legs: p.legs.map((l) => ({ ...l, deposited: false })), deadline: p.deadline.toISOString() });
   }
 
-  deposit(id: string, party: string): LedgerTx {
+  async deposit(id: string, party: string): Promise<TxRef> {
     const s = this.reg.get<Swap>(id, "SWAP");
     if (s.status !== "OPEN") throw new HttpError(409, "SWAP_CLOSED", `合約狀態為 ${s.status}`);
     const leg = s.legs.find((l) => l.party === party && !l.deposited);
     if (!leg) throw new HttpError(422, "NO_LEG", `${party} 沒有待存入的交割腳`);
-    const tx = this.reg.ledger.transfer(leg.asset, party, s.wallet, leg.amount, `存入同步交割合約 ${s.id}`, s.scenario);
+    const tx = (await this.reg.move(s, "deposit", [{ asset: leg.asset, from: party, to: s.wallet, amount: leg.amount }], `存入同步交割合約 ${s.id}`))[0];
     leg.deposited = true;
     this.reg.event(s, "DEPOSITED", `${party} ${leg.amount} ${leg.asset}`, tx);
     return tx;
   }
 
   /** All legs in → one atomic exchange. Otherwise nothing moves. */
-  settle(id: string): LedgerTx[] {
+  async settle(id: string): Promise<TxRef[]> {
     const s = this.reg.get<Swap>(id, "SWAP");
     if (s.status !== "OPEN") throw new HttpError(409, "SWAP_CLOSED", `合約狀態為 ${s.status}`);
     const missing = s.legs.filter((l) => !l.deposited).map((l) => l.party);
     if (missing.length) throw new HttpError(409, "LEGS_PENDING", `尚未存入：${missing.join("、")}`);
-    const txs = this.reg.ledger.atomic(s.legs.map((l) => ({ asset: l.asset, from: s.wallet, to: l.to, amount: l.amount })), `同筆交換 ${s.id}`, s.scenario);
+    const txs = await this.reg.move(s, "settle", s.legs.map((l) => ({ asset: l.asset, from: s.wallet, to: l.to, amount: l.amount })), `同筆交換 ${s.id}`);
     s.status = "SETTLED";
     this.reg.event(s, "SETTLED", `${txs.length} 腳原子交割`);
     return txs;
   }
 
   /** Past the deadline: every deposited leg goes back to its owner. */
-  unwind(id: string): LedgerTx[] {
+  async unwind(id: string): Promise<TxRef[]> {
     const s = this.reg.get<Swap>(id, "SWAP");
     if (s.status !== "OPEN") throw new HttpError(409, "SWAP_CLOSED", `合約狀態為 ${s.status}`);
     if (Date.parse(s.deadline) >= this.reg.now().getTime()) throw new HttpError(409, "NOT_EXPIRED", "尚未逾期");
     const back = s.legs.filter((l) => l.deposited);
-    const txs = back.length ? this.reg.ledger.atomic(back.map((l) => ({ asset: l.asset, from: s.wallet, to: l.party, amount: l.amount })), `逾期退回 ${s.id}`, s.scenario) : [];
+    const txs = back.length ? await this.reg.move(s, "unwind", back.map((l) => ({ asset: l.asset, from: s.wallet, to: l.party, amount: l.amount })), `逾期退回 ${s.id}`) : [];
     s.status = "UNWOUND";
     this.reg.event(s, "UNWOUND");
     return txs;
@@ -198,7 +217,7 @@ export interface Mandate extends ContractBase {
 export class MandateService {
   constructor(private readonly reg: ContractRegistry) {}
 
-  grant(p: { scenario?: string; principal: string; agent: string; asset: string; perTxCap: number; totalCap: number; purposes: string[]; payees?: string[]; validHours: number }): Mandate {
+  async grant(p: { scenario?: string; principal: string; agent: string; asset: string; perTxCap: number; totalCap: number; purposes: string[]; payees?: string[]; validHours: number }): Promise<Mandate> {
     assertAmount(p.perTxCap, "單筆上限");
     assertAmount(p.totalCap, "總額度");
     return this.reg.create<Mandate>("MANDATE", p.scenario, {
@@ -208,11 +227,11 @@ export class MandateService {
   }
 
   /** Checks the request against the mandate and pays from the principal's wallet. */
-  pay(id: string, req: { agent: string; payee: string; amount: number; purpose: string; memo: string }): LedgerTx {
+  async pay(id: string, req: { agent: string; payee: string; amount: number; purpose: string; memo: string }): Promise<TxRef> {
     const m = this.authorize(id, req);
-    let tx: LedgerTx;
+    let tx: TxRef;
     try {
-      tx = this.reg.ledger.transfer(m.asset, m.principal, req.payee, req.amount, req.memo, m.scenario);
+      tx = (await this.reg.move(m, "pay", [{ asset: m.asset, from: m.principal, to: req.payee, amount: req.amount }], req.memo))[0];
     } catch (err) {
       m.spent -= req.amount; // nothing moved: give the limit back
       throw err;
@@ -278,11 +297,11 @@ export interface CollateralPosition extends ContractBase {
 export class CollateralService {
   constructor(private readonly reg: ContractRegistry) {}
 
-  post(p: { scenario?: string; provider: string; beneficiary: string; asset: string; units: number; price: number; haircutPct: number; requirement: number }): CollateralPosition {
-    const c = this.reg.create<CollateralPosition>("COLLATERAL", p.scenario, {
+  async post(p: { scenario?: string; provider: string; beneficiary: string; asset: string; units: number; price: number; haircutPct: number; requirement: number }): Promise<CollateralPosition> {
+    const c = await this.reg.create<CollateralPosition>("COLLATERAL", p.scenario, {
       provider: p.provider, beneficiary: p.beneficiary, asset: p.asset, units: 0, haircutPct: p.haircutPct, requirement: p.requirement, lastPrice: p.price,
     }, "ACTIVE");
-    this.topUp(c.id, p.units);
+    await this.topUp(c.id, p.units);
     return c;
   }
 
@@ -290,9 +309,9 @@ export class CollateralService {
     return Math.floor((c.units * c.lastPrice * (100 - c.haircutPct)) / 100);
   }
 
-  topUp(id: string, units: number): LedgerTx {
+  async topUp(id: string, units: number): Promise<TxRef> {
     const c = this.reg.get<CollateralPosition>(id, "COLLATERAL");
-    const tx = this.reg.ledger.transfer(c.asset, c.provider, c.wallet, units, `擔保品移入 ${c.id}`, c.scenario);
+    const tx = (await this.reg.move(c, "topUp", [{ asset: c.asset, from: c.provider, to: c.wallet, amount: units }], `擔保品移入 ${c.id}`))[0];
     c.units += units;
     this.reg.event(c, "TOP_UP", `${units} ${c.asset}`, tx);
     return tx;
@@ -316,18 +335,18 @@ export class CollateralService {
     return res;
   }
 
-  returnExcess(id: string, units: number): LedgerTx {
+  async returnExcess(id: string, units: number): Promise<TxRef> {
     const c = this.reg.get<CollateralPosition>(id, "COLLATERAL");
-    const tx = this.reg.ledger.transfer(c.asset, c.wallet, c.provider, units, `返還超額擔保 ${c.id}`, c.scenario);
+    const tx = (await this.reg.move(c, "returnExcess", [{ asset: c.asset, from: c.wallet, to: c.provider, amount: units }], `返還超額擔保 ${c.id}`))[0];
     c.units -= units;
     this.reg.event(c, "RETURNED", `${units}`, tx);
     return tx;
   }
 
   /** Default: collateral goes to the beneficiary. */
-  liquidate(id: string): LedgerTx {
+  async liquidate(id: string): Promise<TxRef> {
     const c = this.reg.get<CollateralPosition>(id, "COLLATERAL");
-    const tx = this.reg.ledger.transfer(c.asset, c.wallet, c.beneficiary, c.units, `違約處分撥付對手 ${c.id}`, c.scenario);
+    const tx = (await this.reg.move(c, "liquidate", [{ asset: c.asset, from: c.wallet, to: c.beneficiary, amount: c.units }], `違約處分撥付對手 ${c.id}`))[0];
     c.units = 0;
     c.status = "LIQUIDATED";
     this.reg.event(c, "LIQUIDATED", undefined, tx);

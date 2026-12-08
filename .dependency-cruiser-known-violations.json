@@ -1,0 +1,218 @@
+[
+  {
+    "type": "dependency",
+    "from": "src/domain/operations.ts",
+    "to": "src/chains/canton/ledgerClient.ts",
+    "unresolvedTo": "../chains/canton/ledgerClient.js",
+    "dependencyTypes": [
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "L3-no-concrete-L1-or-pillar"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/domain/operations.ts",
+    "to": "src/chains/instruction.ts",
+    "unresolvedTo": "../chains/instruction.js",
+    "dependencyTypes": [
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "L3-no-concrete-L1-or-pillar"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/domain/operations.ts",
+    "to": "src/chains/router.ts",
+    "unresolvedTo": "../chains/router.js",
+    "dependencyTypes": [
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "L3-no-concrete-L1-or-pillar"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/domain/operations.ts",
+    "to": "src/chains/signer.ts",
+    "unresolvedTo": "../chains/signer.js",
+    "dependencyTypes": [
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "L3-no-concrete-L1-or-pillar"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/domain/operations.ts",
+    "to": "src/chains/sim/besuSim.ts",
+    "unresolvedTo": "../chains/sim/besuSim.js",
+    "dependencyTypes": [
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "L3-no-concrete-L1-or-pillar"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/domain/operations.ts",
+    "to": "src/chains/sim/cantonSim.ts",
+    "unresolvedTo": "../chains/sim/cantonSim.js",
+    "dependencyTypes": [
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "L3-no-concrete-L1-or-pillar"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/domain/operations.ts",
+    "to": "src/chains/types.ts",
+    "unresolvedTo": "../chains/types.js",
+    "dependencyTypes": [
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "L3-no-concrete-L1-or-pillar"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/domain/operations.ts",
+    "to": "src/chains/verify.ts",
+    "unresolvedTo": "../chains/verify.js",
+    "dependencyTypes": [
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "L3-no-concrete-L1-or-pillar"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/domain/wallets.ts",
+    "to": "src/chains/types.ts",
+    "unresolvedTo": "../chains/types.js",
+    "dependencyTypes": [
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "L3-no-concrete-L1-or-pillar"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/domain/operations.ts",
+    "to": "src/auth/authService.ts",
+    "unresolvedTo": "../auth/authService.js",
+    "dependencyTypes": [
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "L3-no-upward"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/domain/operations.ts",
+    "to": "src/auth/roles.ts",
+    "unresolvedTo": "../auth/roles.js",
+    "dependencyTypes": [
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "L3-no-upward"
+    }
+  },
+  {
+    "type": "cycle",
+    "from": "src/app.ts",
+    "to": "src/security/metrics.ts",
+    "unresolvedTo": "./security/metrics.js",
+    "dependencyTypes": [
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "no-circular"
+    },
+    "cycle": [
+      {
+        "name": "src/security/metrics.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/app.ts",
+        "dependencyTypes": [
+          "local",
+          "type-only",
+          "import"
+        ]
+      }
+    ]
+  },
+  {
+    "type": "cycle",
+    "from": "src/domain/operations.ts",
+    "to": "src/security/anomaly.ts",
+    "unresolvedTo": "../security/anomaly.js",
+    "dependencyTypes": [
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "no-circular"
+    },
+    "cycle": [
+      {
+        "name": "src/security/anomaly.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/domain/operations.ts",
+        "dependencyTypes": [
+          "local",
+          "type-only",
+          "import"
+        ]
+      }
+    ]
+  }
+]

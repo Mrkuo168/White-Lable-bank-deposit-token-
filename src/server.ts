@@ -15,7 +15,7 @@ import { API_SCOPES, ApiClient, ApiScope } from "./auth/apiClient.js";
 import { Trigger } from "./batch/runner.js";
 import { openApiDocument } from "./api/openapi.js";
 import type { DeliveryStatus } from "./notify/webhooks.js";
-import { runScenario, scenarioCatalog } from "./programmable/scenarios.js";
+import { runScenario, scenarioCatalog } from "./apps/scenarios.js";
 
 const WEB_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "web");
 const MIME: Record<string, string> = {
@@ -427,14 +427,14 @@ export function buildHandler(app: App) {
   // --- client application scenarios (programmable deposit tokens) --------------
   route("GET", "/api/scenarios", (ctx) => {
     need(ctx, "SCENARIO_VIEW");
-    return { ledger: app.programmable.ledger.mode, risk: app.programmable.risk.name, scenarios: scenarioCatalog(), runs: app.scenarioRuns.slice(-50).reverse().map(({ steps: _s, ...r }) => r) };
+    return { ledger: app.programmable.mode, ledgerId: app.programmable.ledgerId, risk: app.programmable.rulePack, scenarios: scenarioCatalog(), runs: app.scenarioRuns.slice(-50).reverse().map(({ steps: _s, ...r }) => r) };
   });
 
   route("GET", "/api/scenarios/runs/:id", (ctx, [id]) => {
     need(ctx, "SCENARIO_VIEW");
     const r = app.scenarioRuns.find((x) => x.runId === id);
     if (!r) throw new HttpError(404, "NOT_FOUND", "查無此執行紀錄");
-    return { run: r, txs: app.programmable.ledger.txs().filter((t) => r.steps.some((st) => st.txs.includes(t.txId))) };
+    return { run: r, txs: app.programmable.view.txs().filter((t) => r.steps.some((st) => st.txs.includes(t.txId))) };
   });
 
   route("POST", "/api/scenarios/:id/run", async (ctx, [id]) => {

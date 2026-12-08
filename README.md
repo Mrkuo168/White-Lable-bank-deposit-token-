@@ -52,10 +52,16 @@ npm run start:dev          # http://localhost:8080
 | `src/audit/` | 雜湊鏈稽核軌跡、CSV 匯出 |
 | `src/security/` | 異常偵測規則、Prometheus 指標、資安總覽 API、基礎設施模擬遙測 |
 | `src/chains/` | CSI v2、簽章、Chain Router、Besu／Canton 模擬與實鏈 adapter |
-| `src/programmable/` | 17 個應用案例：可程式化合約層、白名單憑證、客戶核心帳務（模擬）、規則式決策引擎、財金跨行介面 |
+| `src/ports/` | SA/SD v4 介面：LedgerPort、ContractSpec、CustodyPort、CoreBankingPort、CompliancePort、LedgerIntent（CSI v2） |
+| `src/infra/` | L1 基礎設施：Sim 帳本 adapter、Canton 外部 party 互動式提交 |
+| `src/assets/` | L2 資產與合約：ContractSpec 目錄、合約參考實作 |
+| `src/platform/` | L3 營運平台：意圖協調器（唯一持有帳本＋金鑰介面）、可程式化平台、帳本讀模型 |
+| `src/pillars/` | 三支柱：帳務（A）、合規與身分（C）、金鑰與簽章（K，三道閘門） |
+| `src/apps/` | L4 應用：17 個應用案例、示範用 FIDO2 核准 |
+| `proto/twdtd/v1/` | 介面的語言中立定義（protobuf） |
 | `web/` | 前端（繁中、RWD、無建置步驟、嚴格 CSP） |
 | `daml/` | Canton `DepositToken` Daml 套件與 Daml Script 測試 |
-| `contracts/` | Besu `Token`／`SettlementConsumer`／`KeyRegistry` 與 forge 測試 |
+| `contracts/` | `DepositTokenV2`（v4：五權分立、白名單、無 EIP-712）、舊版 `Token`／`SettlementConsumer`／`KeyRegistry` 與 forge 測試 |
 | `canton-localnet/` | Canton LocalNet（私有同步器、node-hosted parties） |
 | `deploy/gcp/` | Cloud Run + IAP 部署腳本 |
 | `deploy/rke2/` | 地端 RKE2 Kustomize 清單（含 Traefik 防護 middleware） |
@@ -80,7 +86,8 @@ BESU_RELAYER_KEY=0x... BESU_WALLETS_FILE=wallets-besu.json BANK_SIGNER_KEY=0x...
 ## 測試與檢核
 
 ```bash
-npm run typecheck && npm test   # 51 個測試
+npm run typecheck && npm test   # 169 個測試
+npm run deps:check              # 四層依賴規則（新違規即失敗）
 npm audit                       # 0 vulnerabilities
 ```
 
@@ -89,6 +96,7 @@ CI（`.github/workflows/ci.yml`）另跑 Daml 建置與測試、forge 測試、S
 ## 文件
 
 - [系統架構](docs/ARCHITECTURE.md)
+- [v4 四層＋三支柱架構與程式對照](docs/ARCHITECTURE-V4.md)
 - [身分與 PAM 串接](docs/PAM-INTEGRATION.md)
 - [資安檢核與弱點掃描](docs/SECURITY-REVIEW.md)
 - [GCP 部署手冊](docs/GCP-DEPLOYMENT.md)

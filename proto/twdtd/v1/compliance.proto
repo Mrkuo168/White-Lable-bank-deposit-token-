@@ -1,0 +1,36 @@
+// CompliancePort — 支柱 C 合規與身分 (GL1: off-chain credential here, on-chain
+// allowlist via an IDENTITY CONTRACT_CALL signed by the TC key).
+syntax = "proto3";
+package twdtd.v1;
+import "twdtd/v1/intent.proto";
+
+message Credential {
+  string subject = 1; string wallet = 2; string tier = 3; string issued_at = 4; string expires_at = 5;
+  repeated string flags = 6; bool revoked = 7;
+}
+message IssueCredentialRequest { string subject = 1; string wallet = 2; string tier = 3; uint32 valid_days = 4; repeated string flags = 5; }
+message WalletRef { string wallet = 1; }
+message CredentialResponse { Credential credential = 1; bool found = 2; }
+message RefusalRequest { string wallet = 1; string amount = 2; string flag = 3; }
+message RefusalResponse { string reason = 1; } // empty = allowed
+message Receiver { string party = 1; bool system = 2; string amount = 3; }
+message ScreenRequest { LedgerIntent intent = 1; repeated Receiver receivers = 2; }
+message IntentScreen { bool ok = 1; string code = 2; string reason = 3; string rule_pack = 4; string decision_hash = 5; }
+message Decision { string outcome = 1; double score = 2; repeated string reasons = 3; string rule_pack = 4; string decision_hash = 5; }
+message CreditDecision { Decision decision = 1; string limit = 2; string rate = 3; }
+message ReviewRequest { string kind = 1; string json = 2; } // typed per hook in src/ports/compliance.ts
+message ComplianceAck {}
+
+service CompliancePort {
+  rpc IssueCredential(IssueCredentialRequest) returns (Credential);
+  rpc RevokeCredential(WalletRef) returns (ComplianceAck);
+  rpc Credential(WalletRef) returns (CredentialResponse);
+  rpc Refusal(RefusalRequest) returns (RefusalResponse);
+  rpc Screen(ScreenRequest) returns (IntentScreen);
+  rpc IdentityReview(ReviewRequest) returns (Decision);
+  rpc DocumentReview(ReviewRequest) returns (Decision);
+  rpc PaymentFraud(ReviewRequest) returns (Decision);
+  rpc Sanctions(ReviewRequest) returns (Decision);
+  rpc AgentDrift(ReviewRequest) returns (Decision);
+  rpc Credit(ReviewRequest) returns (CreditDecision);
+}

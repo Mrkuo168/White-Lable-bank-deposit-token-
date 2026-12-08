@@ -1,0 +1,34 @@
+// CustodyPort — 支柱 K 金鑰與簽章 (SA/SD v4 slides 14–17): three gates.
+syntax = "proto3";
+package twdtd.v1;
+import "twdtd/v1/intent.proto";
+import "twdtd/v1/ledger.proto";
+
+message KeySpec { string key_ref = 1; string tier = 2; string algo = 3; string backend = 4; string policy_id = 5; }
+message KeyInfo { KeySpec spec = 1; string public_key = 2; string created_at = 3; bool revoked = 4; }
+message KeyRef { string key_ref = 1; }
+message PublicKey { string public_key = 1; }
+message ApprovalEvidence {
+  string approver_id = 1; string role = 2; string device_key_id = 3;
+  string intent_hash = 4; bytes signature = 5; string signed_at = 6;
+}
+message SignRequest {
+  string request_id = 1; string key_ref = 2; UnsignedPayload payload = 3; LedgerIntent intent = 4;
+  repeated ApprovalEvidence approvals = 5; string rule_decision_hash = 6; string expires_at = 7;
+}
+message GateResult { uint32 gate = 1; bool ok = 2; string detail = 3; }
+message SignResult { repeated Signature signatures = 1; repeated GateResult gate_results = 2; string receipt_id = 3; }
+message CeremonyEvidence { string ceremony_id = 1; repeated string witnesses = 2; string at = 3; }
+message RotateRequest { string key_ref = 1; CeremonyEvidence ceremony = 2; }
+message RevokeRequest { string key_ref = 1; string reason = 2; }
+message RevokeResponse {}
+message AttestationReport { string key_ref = 1; string backend = 2; string evidence = 3; string at = 4; }
+
+service CustodyPort {
+  rpc CreateKey(KeySpec) returns (KeyInfo);
+  rpc PublicKey(KeyRef) returns (PublicKey);
+  rpc Sign(SignRequest) returns (SignResult);
+  rpc Rotate(RotateRequest) returns (KeyInfo);
+  rpc Revoke(RevokeRequest) returns (RevokeResponse);
+  rpc Attest(KeyRef) returns (AttestationReport);
+}

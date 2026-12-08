@@ -879,7 +879,7 @@ function viewScenarios() {
   return h`
   <div class="grid2">
     <div class="card"><h3>17 個應用案例</h3>
-      <p class="small muted">帳本：${d.ledger === "sim" ? "模擬（帳本無關介面）" : d.ledger}；決策引擎：${d.risk}</p>
+      <p class="small muted">帳本：${d.ledger === "sim" ? `模擬 Adapter（LedgerPort，${d.ledgerId}）` : d.ledger}；合規規則包：${d.risk}；每筆移轉＝意圖 → 合規 → prepare → 金鑰三道閘門 → submit</p>
       ${["零售", "批發"].map((seg) => h`<h4 class="mt">${seg}</h4><table class="mini"><tbody>${group(seg).map((x) => h`<tr class="click ${x.id === sel.id ? "on" : ""}" data-act="scn-sel" data-v="${x.id}" tabindex="0"><td class="mono">${x.id}</td><td>${x.title}</td></tr>`)}</tbody></table>`)}
     </div>
     <div class="card"><h3>${sel.id}　${sel.title}</h3>

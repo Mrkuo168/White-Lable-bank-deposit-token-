@@ -1,29 +1,30 @@
 # 17 個客戶應用案例（可程式化存款代幣）
 
-本文件說明 `src/programmable/` 如何把 PoC 的 17 個應用案例（提案簡報附錄第 61–77 頁的泳道流程）寫成可執行的後端流程。每個案例都有主流程與至少一個例外路徑，可在主控台「應用案例」分頁或 `/api/scenarios` 執行，並有自動化測試。
+本文件說明 `src/apps/scenarios.ts`（L4）如何透過 SA/SD v4 的四層＋三支柱介面（見 [ARCHITECTURE-V4.md](ARCHITECTURE-V4.md)）把 PoC 的 17 個應用案例（提案簡報附錄第 61–77 頁的泳道流程）寫成可執行的後端流程。每個案例都有主流程與至少一個例外路徑，可在主控台「應用案例」分頁或 `/api/scenarios` 執行，並有自動化測試。
 
 > 範圍：示範與測試用。帳本是**模擬的可程式化合約層**（帳本無關介面），AI 步驟是**規則式替身**，核心帳務與財金介面也是模擬。正式上線要替換的部分見「替換點」。
 
-## 架構
+## 架構（SA/SD v4）
 
 ```
 主控台「應用案例」分頁 / REST /api/scenarios
         │
-scenarios.ts      17 個案例：步驟編號與標籤對應 PoC 泳道，每步記錄結果、說明與帳本交易
+L4  src/apps/scenarios.ts        17 個案例（步驟對應 PoC 泳道）；src/apps/demoApprovals.ts 模擬 FIDO2 裝置核准
         │
-platform.ts       ProgrammablePlatform：開戶與憑證、活存↔代幣（代幣專戶）、雙人覆核鑄造＋銀行金鑰簽章、
-                  財金跨行（pacs.008）、換匯、貸款、付款憑證、三方對帳與自動暫停、稽核雜湊鏈
+L3  src/platform/platform.ts     ProgrammablePlatform：開戶、憑證、活存↔代幣、鑄造雙人覆核、跨行、換匯、貸款、對帳
+    src/platform/orchestrator.ts 唯一持有 LedgerPort＋CustodyPort：意圖→合規篩檢→prepare→核准→三道閘門簽章→submit→終局
+    src/platform/ledgerView.ts   帳本事件監聽（讀模型）
+        │                              ┌ 支柱 A 帳務   src/pillars/core-banking（CoreBankingPort）
+        │ ── 只有 L3 呼叫支柱 ────────┼ 支柱 C 合規   src/pillars/compliance（CompliancePort；決策雜湊進意圖）
+        │                              └ 支柱 K 金鑰   src/pillars/custody（CustodyPort；DevCustody 三道閘門）
+L2  src/assets/specs.ts          ContractSpec 目錄（TOKEN／IDENTITY／ESCROW／SWAP／GOVERNANCE／POLICY_WRAPPER…）＋實作登錄
+    src/assets/reference/        Escrow／Swap／Mandate／Collateral／Loan／Receivable 參考實作（只用 ContractExecutor）
         │
-contracts.ts      條件支付（Escrow）、同步交割（Swap：DvP／PvP）、授權額度（Mandate）、擔保品（Collateral）、
-                  貸款（Loan）、付款憑證（Receivable）
-credentials.ts    白名單合約：不可轉讓憑證綁定錢包（等級、單筆上限、資格旗標、到期、撤銷）
-core.ts           客戶核心帳務（模擬）：活存、圈存、代幣專戶、央行準備金、日記帳（以 ref 冪等）
-risk.ts           RiskEngine 介面＋RuleBasedRiskEngine（身分、單據、詐欺、制裁、代理人偏離、授信）
-        │
-ledger.ts         ProgrammableLedger 介面；SimContractLedger（餘額、供給量、原子多腳移轉、交易雜湊鏈）
+L1  src/infra/sim/               SimLedgerAdapter（LedgerPort）：驗簽、五權角色、白名單、凍結、暫停、供給上限、冪等
+    src/infra/canton/            Canton 外部 party 互動式提交（D-3）
 ```
 
-設計原則沿用 SA/SD：控制平面不直接依賴帳本。日後接 Ethereum L2（ERC-20＋Allowlist＋各合約）或 Canton（Daml），只要實作 `ProgrammableLedger`（必要時加合約 adapter），案例程式不需修改。
+規則由 `.dependency-cruiser.cjs` 在 CI 檢查（`npm run deps:check`）。換帳本只需新增一個 L1 adapter 並通過 `test/ports/ledgerPortContract.ts` 的認證測試，案例程式不需修改。
 
 ## 全域不變量
 
@@ -74,24 +75,26 @@ ledger.ts         ProgrammableLedger 介面；SimContractLedger（餘額、供�
 
 ## 測試
 
-`test/scenarios.test.ts`（46 個案例）：
+`test/scenarios.test.ts`（48 個）與 `test/ports/`（介面契約、三道閘門、Canton 互動式提交、proto 對照）：
 
 - 17 個主流程皆完成、每步成功、至少一筆帳本交易、對帳一致、稽核鏈可驗證。
 - 每個例外路徑的預期結果（完成或拒絕）與拒絕代碼；例外結束後對帳仍一致。
 - 同一平台連續執行兩輪 17 個案例，不互相干擾。
 - 合約單元測試：條件支付只接受指定確認方、逾期才能退款；原子交割全有或全無；憑證不可轉讓、未列白名單不得收受；授權付款失敗時退回額度；跨行付款的銷毀、準備金移轉與鑄造；對帳不一致即暫停。
 - HTTP：列表、執行、讀回軌跡、快照；稽核員可看不可執行。
+- Saga ①：帳本明確拒絕（REJECTED）才沖回活存；結果不明不沖回（H-5）。
+- 鑄造收據：T1m 金鑰簽章前三道閘門皆通過，核准人為 1000101／1000102，意圖帶合規決策雜湊。
 
 ## 替換點（正式版）
 
 | 模擬元件 | 正式版 | 備註 |
 |---|---|---|
-| `SimContractLedger` | Ethereum L2 adapter（ERC-20＋Allowlist、Escrow、AtomicSwap、BatchSettlement、Reserve；Safe＋Timelock）或 Canton Daml adapter | 帳本方向待定（程式碼說明文件 G-01） |
-| `ClientCoreBanking` | 行內核心帳務 ACL（圈存、專戶科目、入帳；ISO 20022 或 MQ） | 介面已以 ref 冪等 |
-| `RuleBasedRiskEngine` | 行內 eKYC、反詐欺、AML／制裁名單、授信評分、AI 模型服務 | 只依賴 `RiskEngine` 介面 |
+| `SimLedgerAdapter` | EVM adapter（`contracts/DepositTokenV2.sol`：五權、白名單、凍結、暫停）或 Canton adapter（`src/infra/canton/interactiveSubmission.ts`） | 皆實作 `LedgerPort`，須通過契約測試 |
+| `SimCoreBanking`（`CoreBankingPort`） | 行內核心帳務 ACL（圈存、專戶科目、入帳；ISO 20022 或 MQ） | 介面已以 ref 冪等 |
+| `SimCompliance`（`CompliancePort`） | 行內 eKYC、反詐欺、AML／制裁名單、授信評分、AI 模型服務 | 決策帶規則包版本與決策雜湊 |
 | `payDomestic` 財金訊息 | 財金公司跨行介面（pacs.008／pacs.009）與央行同資系統 | 目前在記憶體產生訊息並立即清算 |
 | 平台狀態（記憶體） | PostgreSQL（見程式碼說明文件 G-02） | 與行內主流程同一個缺口 |
-| `LocalKeySigner`（案例 10 簽章） | HSM／KMS 角色金鑰 | 同 G-03 |
+| `DevCustody`（`CustodyPort`） | HSM／MPC（T0／T0e／T1m／T1r／TC 用 HSM，T2／T3 用 MPC），自有交易解碼器 | 三道閘門邏輯不變 |
 
 ## 畫面
 

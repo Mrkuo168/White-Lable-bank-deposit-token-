@@ -21,6 +21,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
+      - name: Layer dependency rules (SA/SD v4 P1; fails on any violation not in the baseline)
+        run: npm run deps:check
       - run: mkdir -p reports
       - run: npx vitest run --reporter=default --reporter=json --outputFile=reports/vitest.json
       - run: npm run build

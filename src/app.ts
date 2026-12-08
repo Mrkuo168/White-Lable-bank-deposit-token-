@@ -27,8 +27,9 @@ import { ArchiveStore } from "./batch/archive.js";
 import { createBatch } from "./batch/jobs.js";
 import { BatchRunner } from "./batch/runner.js";
 import { WebhookDispatcher } from "./notify/webhooks.js";
-import { ProgrammablePlatform } from "./programmable/platform.js";
-import { ScenarioRun } from "./programmable/scenarios.js";
+import { buildProgrammablePlatform } from "./compose.js";
+import type { ProgrammablePlatform } from "./platform/platform.js";
+import type { ScenarioRun } from "./apps/scenarios.js";
 
 export interface App {
   config: AppConfig;
@@ -132,7 +133,8 @@ export async function createApp(config: AppConfig): Promise<App> {
   // Attached after the demo seed, so start-up data does not trigger notifications.
   const webhooks = config.webhooks ? new WebhookDispatcher(config.webhooks, audit) : undefined;
   webhooks?.attach();
-  const programmable = new ProgrammablePlatform({ audit, signer });
+  // v4 four layers + three pillars (SA/SD v4): composition root in compose.ts.
+  const { platform: programmable } = await buildProgrammablePlatform({ audit });
   return { config, audit, auth, otp, pam, ops, router, wallets, core, signer, metrics, batch, archive, apiAuth, webhooks, programmable, scenarioRuns: [] };
 }
 
