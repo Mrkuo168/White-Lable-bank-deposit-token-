@@ -16,6 +16,13 @@ export interface AuditInput {
   chainRef?: string;
   detail?: string;
   ip?: string;
+  /**
+   * Data change record (bank requirement R-19): the state before and after
+   * the change. Both are part of the hashed entry, so they cannot be edited
+   * afterwards without breaking the chain. `null` before = record created.
+   */
+  before?: unknown;
+  after?: unknown;
 }
 
 export interface AuditEntry extends AuditInput {
@@ -136,6 +143,8 @@ const CSV_COLUMNS: Array<[keyof AuditEntry, string]> = [
   ["chainRef", "帳本交易編號"],
   ["detail", "說明"],
   ["ip", "來源IP"],
+  ["before", "變更前內容"],
+  ["after", "變更後內容"],
   ["prevHash", "前一筆雜湊"],
   ["hash", "本筆雜湊"],
 ];
@@ -147,7 +156,7 @@ const CSV_COLUMNS: Array<[keyof AuditEntry, string]> = [
  */
 export function toCsv(entries: readonly AuditEntry[]): string {
   const cell = (v: unknown): string => {
-    let s = v === undefined || v === null ? "" : String(v);
+    let s = v === undefined || v === null ? "" : typeof v === "object" ? JSON.stringify(v) : String(v);
     if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
     return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };

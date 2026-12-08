@@ -11,6 +11,10 @@ import { loadConfig } from "./config.js";
 import { REQUEST_LABEL, RequestStatus } from "./domain/operations.js";
 import { HttpError } from "./util.js";
 import { securityOverview } from "./security/overview.js";
+import { API_SCOPES, ApiClient, ApiScope } from "./auth/apiClient.js";
+import { Trigger } from "./batch/runner.js";
+import { openApiDocument } from "./api/openapi.js";
+import type { DeliveryStatus } from "./notify/webhooks.js";
 
 const WEB_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "web");
 const MIME: Record<string, string> = {
@@ -29,6 +33,8 @@ interface Ctx {
   ip: string;
   session?: Session;
   body?: any;
+  /** Set for /api/v1 calls authenticated with an OAuth 2.0 bearer token. */
+  client?: ApiClient;
 }
 
 /** Loads web/ once at startup: only these files are ever served (no path traversal). */
@@ -113,10 +119,12 @@ export function buildHandler(app: App) {
   const cookieName = cfg.cookieSecure ? "__Host-sid" : "sid";
   const loginLimiter = new RateLimiter(30, 60_000);
   // Any state-changing call, per source IP (scripted abuse of a stolen session).
-  const writeLimiter = new RateLimiter(120, 60_000);
+  const writeLimiter = new RateLimiter(cfg.writeRatePerMin, 60_000);
+  // System-to-system API, per authenticated client.
+  const apiLimiter = new RateLimiter(600, 60_000);
   const REJECT_REASON: Record<string, string> = {
     CSRF: "csrf", RATE_LIMIT: "rate_limit", LOCKED: "lockout", FORBIDDEN: "forbidden", UNAUTHENTICATED: "unauthenticated",
-    TOO_LARGE: "too_large", BAD_JSON: "bad_json", METHOD: "method", NOT_FOUND: "not_found", SOD_SELF_APPROVAL: "sod",
+    TOO_LARGE: "too_large", BAD_JSON: "bad_json", API_UNAUTHENTICATED: "api_unauthenticated", API_FORBIDDEN: "api_forbidden", METHOD: "method", NOT_FOUND: "not_found", SOD_SELF_APPROVAL: "sod",
     STEP_UP_FAILED: "step_up", PRECHECK_FAILED: "precheck",
   };
 
@@ -317,6 +325,109 @@ export function buildHandler(app: App) {
     return { paused: app.ops.intakePaused, reason: app.ops.pauseReason, pause: app.ops.pause };
   });
 
+  // --- batch jobs and archive (R-26, R-27) ----------------------------------------
+  route("GET", "/api/batch", (ctx) => {
+    const s = need(ctx);
+    if (!s.entitlements.some((e) => e === "SYSTEM_VIEW" || e === "AUDIT_READ")) throw new HttpError(403, "FORBIDDEN", "您的 PAM 角色無此權限");
+    return { jobs: app.batch.jobs(), runs: app.batch.runs({ limit: 100 }), scheduler: cfg.batch.scheduler, timeZone: cfg.batch.timeZone };
+  });
+
+  route("POST", "/api/batch/:job/run", async (ctx, [job]) => {
+    const s = need(ctx, "BATCH_RUN");
+    return { run: await app.batch.run(job, { trigger: "CONSOLE", by: s.empId, businessDate: ctx.body.businessDate, force: ctx.body.force === true }) };
+  });
+
+  route("GET", "/api/archive/verify", (ctx) => {
+    const s = need(ctx, "AUDIT_READ");
+    const v = app.archive.verify();
+    app.audit.append({ actor: s.empId, actorName: s.name, role: s.role, action: "ARCHIVE_VERIFY", result: v.ok ? "SUCCESS" : "ALERT", detail: v.ok ? `封存檔 ${v.files} 個雜湊相符` : v.problems.slice(0, 5).join("；"), ip: ctx.ip });
+    return v;
+  });
+
+  // --- system-to-system API (R-14): OAuth 2.0 bearer JWT, optional mTLS binding ----
+  const needClient = (ctx: Ctx, scope: ApiScope): ApiClient => {
+    if (!app.apiAuth) throw new HttpError(404, "NOT_FOUND", "Not found");
+    const hdr = app.config.api?.clientCertHeader;
+    const cert = hdr ? String(ctx.req.headers[hdr] ?? "") || undefined : undefined;
+    try {
+      ctx.client = app.apiAuth.authenticate(ctx.req.headers.authorization, cert, scope);
+    } catch (err) {
+      if (err instanceof HttpError) app.audit.append({ actor: "API", role: "api-client", action: "API_AUTH", result: "REFUSED", detail: `${ctx.req.method} ${ctx.url.pathname}：${err.message}`, ip: ctx.ip });
+      throw err;
+    }
+    if (!apiLimiter.allow(ctx.client.clientId)) throw new HttpError(429, "RATE_LIMIT", "請求過於頻繁，請稍後再試");
+    return ctx.client;
+  };
+  const apiAudit = (ctx: Ctx, c: ApiClient, action: string, detail: string, target?: string) =>
+    app.audit.append({ actor: `api:${c.clientId}`, role: "api-client", action, result: "INFO", target, detail: detail + (c.tokenId ? `；jti ${c.tokenId}` : ""), ip: ctx.ip });
+  const DATE_TIME = /^\d{4}-\d{2}-\d{2}(T[\d:.]+Z?)?$/;
+
+  route("GET", "/api/v1/requests", (ctx) => {
+    const c = needClient(ctx, API_SCOPES.REQUESTS_READ);
+    const q = ctx.url.searchParams;
+    const status = q.get("status") as RequestStatus | null;
+    const from = q.get("from") ?? undefined;
+    const to = q.get("to") ?? undefined;
+    if ((from && !DATE_TIME.test(from)) || (to && !DATE_TIME.test(to))) throw new HttpError(400, "BAD_QUERY", "from／to 須為 ISO 8601 日期");
+    const limit = Math.min(500, Math.max(1, Number(q.get("limit") ?? 100) || 100));
+    const rows = app.ops.list({ status: status ?? undefined }).filter((r) => (!from || r.createdAt >= from) && (!to || r.createdAt <= to));
+    apiAudit(ctx, c, "API_QUERY", `查詢申請 ${rows.length} 筆；status=${status ?? "*"} from=${from ?? "*"} to=${to ?? "*"}`);
+    return { total: rows.length, requests: rows.slice(0, limit) };
+  });
+
+  route("GET", "/api/v1/requests/:id", (ctx, [id]) => {
+    const c = needClient(ctx, API_SCOPES.REQUESTS_READ);
+    let request: unknown;
+    let archived = false;
+    try {
+      request = app.ops.get(id);
+    } catch (err) {
+      request = app.archive.findRequest(id);
+      archived = true;
+      if (!request) throw err;
+    }
+    apiAudit(ctx, c, "API_QUERY", archived ? "查詢已封存申請" : "查詢申請", id);
+    return { request, archived };
+  });
+
+  route("GET", "/api/v1/reconciliation", async (ctx) => {
+    const c = needClient(ctx, API_SCOPES.LEDGER_READ);
+    const rec = await app.ops.reconcile();
+    apiAudit(ctx, c, "API_QUERY", `查詢對帳：${rec.ok ? "一致" : "不一致"}`);
+    return rec;
+  });
+
+  route("POST", "/api/v1/batch/:job/run", async (ctx, [job]) => {
+    const c = needClient(ctx, API_SCOPES.BATCH_RUN);
+    return { run: await app.batch.run(job, { trigger: "API" as Trigger, by: `api:${c.clientId}`, businessDate: ctx.body.businessDate, force: ctx.body.force === true }) };
+  });
+
+  // --- R-15: OpenAPI document and notification (webhook) management ---------
+  const openapi = JSON.stringify(openApiDocument());
+  route("GET", "/api/v1/openapi.json", () => JSON.parse(openapi));
+
+  route("GET", "/api/v1/webhooks", (ctx) => {
+    const c = needClient(ctx, API_SCOPES.WEBHOOKS_MANAGE);
+    if (!app.webhooks) throw new HttpError(404, "NOT_FOUND", "未設定通知訂閱");
+    const q = ctx.url.searchParams;
+    const status = q.get("status") as DeliveryStatus | null;
+    if (status && !["PENDING", "RETRYING", "DELIVERED", "DEAD"].includes(status)) throw new HttpError(400, "BAD_QUERY", "status 不正確");
+    const limit = Math.min(500, Math.max(1, Number(q.get("limit") ?? 100) || 100));
+    apiAudit(ctx, c, "API_QUERY", `查詢通知紀錄；status=${status ?? "*"}`);
+    return { subscriptions: app.webhooks.subscriptions(), deliveries: app.webhooks.list({ status: status ?? undefined, limit }) };
+  });
+
+  route("POST", "/api/v1/webhooks/deliveries/:id/redeliver", async (ctx, [id]) => {
+    const c = needClient(ctx, API_SCOPES.WEBHOOKS_MANAGE);
+    if (!app.webhooks) throw new HttpError(404, "NOT_FOUND", "未設定通知訂閱");
+    return { delivery: await app.webhooks.redeliver(id, `api:${c.clientId}`) };
+  });
+
+  route("POST", "/api/system/limits", (ctx) => {
+    const s = need(ctx, "SYSTEM_CONFIG");
+    return { limits: app.ops.updateLimits(actor(s, ctx.ip), ctx.body.limits, String(ctx.body.reason ?? "")) };
+  });
+
   route("GET", "/api/system", async (ctx) => {
     const s = need(ctx, "SYSTEM_VIEW");
     app.audit.append({ actor: s.empId, actorName: s.name, role: s.role, action: "SYSTEM_VIEW", result: "INFO", detail: "檢視系統設定（JIT）", ip: ctx.ip });
@@ -354,8 +465,13 @@ export function buildHandler(app: App) {
         return;
       }
       const ctx: Ctx = { req, res, url, ip };
-      ctx.session = app.auth.touch(parseCookies(req.headers.cookie)[cookieName]);
-      if (req.method === "POST") {
+      const isApiV1 = url.pathname.startsWith("/api/v1/");
+      // /api/v1 never uses the staff session cookie: bearer token only, so no CSRF surface.
+      if (!isApiV1) ctx.session = app.auth.touch(parseCookies(req.headers.cookie)[cookieName]);
+      if (req.method === "POST" && isApiV1) {
+        if (!String(req.headers["content-type"] ?? "").startsWith("application/json")) throw new HttpError(415, "BAD_JSON", "Content-Type 須為 application/json");
+        ctx.body = await readBody(req);
+      } else if (req.method === "POST") {
         // CSRF: same-origin JSON only (SameSite=Strict cookie + custom header + Origin check).
         if (!String(req.headers["content-type"] ?? "").startsWith("application/json") || req.headers["x-requested-with"] !== "fetch") {
           throw new HttpError(403, "CSRF", "Request rejected");
@@ -433,6 +549,15 @@ async function main() {
   server.requestTimeout = 30_000;
   const timer = setInterval(() => app.ops.watch().catch((e) => console.error("watcher", e)), 3000);
   timer.unref();
+  if (config.batch.scheduler === "internal") {
+    const batchTimer = setInterval(() => app.batch.tick().catch((e) => console.error("batch", e)), 60_000);
+    batchTimer.unref();
+  }
+  if (app.webhooks) {
+    const hooks = app.webhooks;
+    const webhookTimer = setInterval(() => hooks.tick().catch((e) => console.error("webhooks", e)), 5_000);
+    webhookTimer.unref();
+  }
   if (config.metricsToken) {
     const metricsServer = createServer(buildMetricsHandler(app));
     metricsServer.listen(config.metricsPort, config.host, () => console.log(`metrics on :${config.metricsPort}/metrics`));

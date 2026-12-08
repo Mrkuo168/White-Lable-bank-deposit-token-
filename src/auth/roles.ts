@@ -13,7 +13,9 @@ export type Entitlement =
   | "AUDIT_EXPORT"
   | "SYSTEM_VIEW"
   | "SECURITY_VIEW"
-  | "KILL_SWITCH";
+  | "KILL_SWITCH"
+  | "SYSTEM_CONFIG"
+  | "BATCH_RUN";
 
 export const ROLE_LABEL: Record<Role, string> = {
   maker: "資金調度部 經辦（Maker）",
@@ -28,7 +30,7 @@ export const ROLE_ENTITLEMENTS: Record<Role, Entitlement[]> = {
   audit: ["CUSTODY_VIEW", "AUDIT_READ", "AUDIT_EXPORT", "SECURITY_VIEW"],
   // Privileged but cannot mint, move or approve anything. The kill switch can
   // only stop activity; resuming requires the invariant to hold.
-  admin: ["SYSTEM_VIEW", "SECURITY_VIEW", "KILL_SWITCH"],
+  admin: ["SYSTEM_VIEW", "SECURITY_VIEW", "KILL_SWITCH", "SYSTEM_CONFIG", "BATCH_RUN"],
 };
 
 /** PAM group suffix -> system role. The prefix is configurable (PAM_GROUP_PREFIX). */

@@ -21,10 +21,51 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
-      - run: npm test
+      - run: mkdir -p reports
+      - run: npx vitest run --reporter=default --reporter=json --outputFile=reports/vitest.json
       - run: npm run build
-      - name: Dependency vulnerabilities (fail on high)
-        run: npm audit --audit-level=high
+      - name: OpenAPI document is up to date (R-15)
+        run: npm run openapi -- --check && cp docs/openapi.json reports/
+      # Bank gate (R-31): no medium-or-higher findings before release.
+      - name: Dependency vulnerabilities (fail on moderate or higher)
+        run: |
+          npm audit --json > reports/npm-audit.json || true
+          npm audit --audit-level=moderate
+      - name: Keep evidence (R-25)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: evidence-node
+          path: reports/
+          if-no-files-found: warn
+          retention-days: 90
+
+  perf-smoke:
+    name: Load test smoke (R-32)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Start the console (load-test settings, demo data)
+        run: |
+          AUDIT_STDOUT=false WRITE_RATE_PER_MIN=1000000 ANOMALY_MAKER_BURST_MAX=1000000 ANOMALY_DUPLICATE_WINDOW_MIN=1 \
+          ARCHIVE_DIR=$RUNNER_TEMP/archive PORT=8080 OTP_SEED=ci-perf-seed-0123456789abcdef node dist/server.js &
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8080/api/health && break; sleep 1; done
+      - name: 20 virtual users for 20 s (fail on >1% errors or p95 > 1 s)
+        run: BASE_URL=http://127.0.0.1:8080 VUS=20 DURATION=20 RAMP=5 MAX_ERROR_RATE=0.01 MAX_P95_MS=1000 REPORT=reports/perf.json node perf/loadtest.mjs
+      - name: Keep evidence (R-25)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: evidence-perf
+          path: reports/
+          if-no-files-found: warn
+          retention-days: 90
 
   security-monitoring:
     name: Security monitoring as code (rules, dashboard, Falco, Wazuh)
@@ -89,7 +130,16 @@ jobs:
         working-directory: contracts
         run: |
           python3 -m pip install --quiet slither-analyzer==0.11.6
-          slither . --filter-paths "test/" --fail-medium
+          mkdir -p ../reports
+          slither . --filter-paths "test/" --fail-medium --json ../reports/slither.json
+      - name: Keep evidence (R-25)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: evidence-solidity
+          path: reports/
+          if-no-files-found: warn
+          retention-days: 90
 
   sast:
     name: SAST (Semgrep)
@@ -99,7 +149,18 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Semgrep
-        run: semgrep scan --config p/default --config p/nodejsscan --config p/typescript --config p/secrets --error --metrics=off --exclude node_modules
+        # --error: any finding fails the build (bank gate R-31: no medium or higher).
+        run: |
+          mkdir -p reports
+          semgrep scan --config p/default --config p/nodejsscan --config p/typescript --config p/secrets --config p/owasp-top-ten --config p/jwt --error --metrics=off --exclude node_modules --json-output=reports/semgrep.json --sarif-output=reports/semgrep.sarif
+      - name: Keep evidence (R-25)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: evidence-sast
+          path: reports/
+          if-no-files-found: warn
+          retention-days: 90
 
   secrets:
     name: Secret scan (gitleaks)
@@ -127,6 +188,37 @@ jobs:
           severity: CRITICAL,HIGH
           ignore-unfixed: true
           exit-code: "1"
+      - name: Report folder
+        if: always()
+        run: mkdir -p reports
+      - name: Full Trivy report (all severities, JSON)
+        if: always()
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0
+        with:
+          version: v0.69.3
+          skip-setup-trivy: true
+          image-ref: demo-bank-td:${{ github.sha }}
+          format: json
+          output: reports/trivy.json
+          exit-code: "0"
+      - name: SBOM (CycloneDX)
+        if: always()
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0
+        with:
+          version: v0.69.3
+          skip-setup-trivy: true
+          image-ref: demo-bank-td:${{ github.sha }}
+          format: cyclonedx
+          output: reports/sbom.cdx.json
+          exit-code: "0"
+      - name: Keep evidence (R-25)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: evidence-container
+          path: reports/
+          if-no-files-found: warn
+          retention-days: 90
 
   k8s:
     name: RKE2 manifests (kustomize build + policy checks)
@@ -153,3 +245,61 @@ jobs:
             grep -q 'router.middlewares' "$f"
             if grep -q 'kind: Secret' "$f"; then echo "Secret must not be rendered from Git"; exit 1; fi
           done
+
+  terraform:
+    name: Terraform 1.5.7 (fmt, validate, Checkov) — R-01
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install Terraform 1.5.7 (checksum verified)
+        run: |
+          curl -fsSLo /tmp/tf.zip https://releases.hashicorp.com/terraform/1.5.7/terraform_1.5.7_linux_amd64.zip
+          echo "c0ed7bc32ee52ae255af9982c8c88a7a4c610485cf1d55feeb037eab75fa082c  /tmp/tf.zip" | sha256sum -c -
+          sudo unzip -o -q /tmp/tf.zip -d /usr/local/bin terraform
+          terraform version
+      - name: terraform fmt
+        run: terraform -chdir=infra/terraform/gcp fmt -recursive -check -diff
+      - name: terraform validate (envs/prod, no backend, no credentials)
+        working-directory: infra/terraform/gcp/envs/prod
+        run: |
+          terraform init -backend=false -input=false -lockfile=readonly
+          terraform validate
+      - name: Checkov (fail on any failed check)
+        run: |
+          mkdir -p reports
+          python3 -m pip install --quiet checkov==3.4.14
+          checkov -d infra/terraform/gcp --framework terraform --quiet --compact -o cli -o json --output-file-path console,reports/checkov.json
+      - name: Keep evidence (R-25)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: evidence-terraform
+          path: reports/
+          if-no-files-found: warn
+          retention-days: 90
+
+  evidence:
+    name: Pre-release security evidence pack (R-25)
+    needs: [node, perf-smoke, security-monitoring, daml, solidity, sast, secrets, container, k8s, terraform]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: evidence-*
+          path: evidence
+      - name: Build the report
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          node scripts/security-evidence.mjs evidence > evidence/SECURITY-EVIDENCE.md
+          cat evidence/SECURITY-EVIDENCE.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: security-evidence-pack
+          path: evidence/
+          retention-days: 90

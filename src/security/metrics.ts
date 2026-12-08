@@ -25,6 +25,8 @@ export const METRICS = {
   twdtd_jit_sessions_active: { type: "gauge", help: "Live privileged JIT sessions" },
   twdtd_chain_up: { type: "gauge", help: "1 when the chain adapter reports healthy" },
   twdtd_chain_height: { type: "gauge", help: "Ledger height / offset reported by the adapter" },
+  twdtd_batch_last_status: { type: "gauge", help: "Last run of a batch job: 1 success, 0 failed, -1 never run" },
+  twdtd_batch_last_success_timestamp_seconds: { type: "gauge", help: "Unix time of the last successful run of a batch job" },
 } as const;
 
 export type MetricName = keyof typeof METRICS;
@@ -83,6 +85,11 @@ export class SecurityMetrics {
       const st = await app.router.route(c).adapter.status().catch(() => undefined);
       set("twdtd_chain_up", st?.healthy ? 1 : 0, { chain: c });
       set("twdtd_chain_height", Number(st?.height ?? 0), { chain: c });
+    }
+
+    for (const j of app.batch?.jobs() ?? []) {
+      set("twdtd_batch_last_status", j.lastRun ? (j.lastRun.status === "SUCCESS" ? 1 : j.lastRun.status === "RUNNING" ? 1 : 0) : -1, { job: j.name });
+      set("twdtd_batch_last_success_timestamp_seconds", j.lastSuccess?.endedAt ? Math.floor(Date.parse(j.lastSuccess.endedAt) / 1000) : 0, { job: j.name });
     }
 
     const out: string[] = [];

@@ -1,6 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import type { ApiAuthConfig } from "./auth/apiClient.js";
+import type { WebhookConfig } from "./notify/webhooks.js";
 
 export interface AppConfig {
   port: number;
@@ -18,6 +20,25 @@ export interface AppConfig {
   metricsToken?: string;
   /** Separate port for /metrics, never routed by the Ingress. */
   metricsPort: number;
+  /** System-to-system API (OAuth 2.0 bearer JWT, optional mTLS binding). Unset: /api/v1 is closed. */
+  api?: ApiAuthConfig;
+  /** Outbound notifications (R-15). Unset: no webhooks are sent. */
+  webhooks?: WebhookConfig;
+  /** Overrides for the mint/burn anomaly rules (tuning per environment, e.g. a load-test stage). */
+  anomaly: Partial<{ windowMinutes: number; velocityMax: number; duplicateWindowMinutes: number; makerBurstMax: number; makerBurstWindowMinutes: number }>;
+  /** Requests per minute per source IP for state-changing calls (console). */
+  writeRatePerMin: number;
+  batch: {
+    /** "internal": in-process scheduler; "external": only API / CLI triggers (Control-M, K8s CronJob). */
+    scheduler: "internal" | "external";
+    /** Business time zone for business dates and the daily schedule. */
+    timeZone: string;
+  };
+  housekeeping: {
+    archiveDir: string;
+    /** Terminal requests older than this move from the online store to the archive. */
+    onlineDays: number;
+  };
   /** Mirror every audit entry to stdout as one JSON line (for Loki / Wazuh / SIEM). */
   auditStdout: boolean;
   besu: {
@@ -43,6 +64,34 @@ export interface AppConfig {
 function bool(v: string | undefined, dflt: boolean): boolean {
   if (v === undefined || v === "") return dflt;
   return ["1", "true", "yes", "on"].includes(v.trim().toLowerCase());
+}
+
+function apiConfig(env: NodeJS.ProcessEnv): ApiAuthConfig | undefined {
+  if (!env.API_JWKS_FILE) return undefined;
+  if (!env.API_JWT_ISSUER || !env.API_JWT_AUDIENCE) throw new Error("API_JWKS_FILE needs API_JWT_ISSUER and API_JWT_AUDIENCE");
+  return {
+    issuer: env.API_JWT_ISSUER,
+    audience: env.API_JWT_AUDIENCE,
+    jwks: JSON.parse(readFileSync(env.API_JWKS_FILE, "utf8")),
+    allowedClients: env.API_ALLOWED_CLIENTS?.split(",").map((x) => x.trim()).filter(Boolean),
+    requireMtls: bool(env.API_REQUIRE_MTLS, false),
+    clientCertHeader: env.API_CLIENT_CERT_HEADER?.trim().toLowerCase() || undefined,
+    clockSkewSec: Number(env.API_CLOCK_SKEW_SEC || 60),
+    maxLifetimeSec: Number(env.API_MAX_TOKEN_LIFETIME_SEC || 3600),
+  };
+}
+
+function webhookConfig(env: NodeJS.ProcessEnv, demoMode: boolean): WebhookConfig | undefined {
+  if (!env.WEBHOOK_SUBSCRIPTIONS_FILE) return undefined;
+  const subs = JSON.parse(readFileSync(env.WEBHOOK_SUBSCRIPTIONS_FILE, "utf8"));
+  if (!Array.isArray(subs)) throw new Error("WEBHOOK_SUBSCRIPTIONS_FILE must hold a JSON array");
+  return {
+    subscriptions: subs,
+    allowedHosts: (env.WEBHOOK_ALLOWED_HOSTS ?? "").split(",").map((x) => x.trim()).filter(Boolean),
+    // Plain-http loopback receivers are for tests / local demos only.
+    allowHttpLoopback: demoMode && bool(env.WEBHOOK_ALLOW_HTTP_LOOPBACK, false),
+    timeoutMs: Number(env.WEBHOOK_TIMEOUT_MS || 5000),
+  };
 }
 
 function readJson(path: string | undefined): Record<string, string> | undefined {
@@ -93,6 +142,30 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     metricsToken: env.METRICS_TOKEN?.trim() || undefined,
     metricsPort: Number(env.METRICS_PORT || 9464),
     auditStdout: bool(env.AUDIT_STDOUT, true),
+    api: apiConfig(env),
+    webhooks: webhookConfig(env, demoMode),
+    writeRatePerMin: Math.max(1, Number(env.WRITE_RATE_PER_MIN || 120)),
+    anomaly: Object.fromEntries(
+      (
+        [
+          ["windowMinutes", env.ANOMALY_WINDOW_MIN],
+          ["velocityMax", env.ANOMALY_VELOCITY_MAX_TWD],
+          ["duplicateWindowMinutes", env.ANOMALY_DUPLICATE_WINDOW_MIN],
+          ["makerBurstMax", env.ANOMALY_MAKER_BURST_MAX],
+          ["makerBurstWindowMinutes", env.ANOMALY_MAKER_BURST_WINDOW_MIN],
+        ] as const
+      )
+        .filter(([, v]) => v !== undefined && v !== "" && Number.isSafeInteger(Number(v)) && Number(v) > 0)
+        .map(([k, v]) => [k, Number(v)])
+    ),
+    batch: {
+      scheduler: env.BATCH_SCHEDULER === "external" ? "external" : "internal",
+      timeZone: env.BUSINESS_TZ || "Asia/Taipei",
+    },
+    housekeeping: {
+      archiveDir: resolve(env.ARCHIVE_DIR || "var/archive"),
+      onlineDays: Math.max(1, Number(env.HK_ONLINE_DAYS || 395)),
+    },
     besu: {
       mode: besuMode,
       chainId: Number(env.BESU_CHAIN_ID || 70924),

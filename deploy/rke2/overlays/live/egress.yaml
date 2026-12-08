@@ -22,3 +22,9 @@ spec:
         - ipBlock: { cidr: 10.20.0.0/24 }
       ports:
         - { port: 443, protocol: TCP }
+    # Webhook receivers (R-15): ERP gateway / core banking / SIEM, example CIDR.
+    # The application also checks every URL against WEBHOOK_ALLOWED_HOSTS.
+    - to:
+        - ipBlock: { cidr: 10.20.8.0/24 }
+      ports:
+        - { port: 443, protocol: TCP }

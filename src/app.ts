@@ -22,6 +22,11 @@ import { OperationsService, RequestInput } from "./domain/operations.js";
 import { WalletRegistry } from "./domain/wallets.js";
 import { simCantonParty } from "./domain/wallets.js";
 import { SecurityMetrics } from "./security/metrics.js";
+import { ApiAuthenticator } from "./auth/apiClient.js";
+import { ArchiveStore } from "./batch/archive.js";
+import { createBatch } from "./batch/jobs.js";
+import { BatchRunner } from "./batch/runner.js";
+import { WebhookDispatcher } from "./notify/webhooks.js";
 
 export interface App {
   config: AppConfig;
@@ -35,6 +40,11 @@ export interface App {
   core: MockCoreBanking;
   signer: LocalKeySigner;
   metrics: SecurityMetrics;
+  batch: BatchRunner;
+  webhooks?: WebhookDispatcher;
+  archive: ArchiveStore;
+  /** System-to-system API authenticator; undefined = /api/v1 closed. */
+  apiAuth?: ApiAuthenticator;
 }
 
 export async function createApp(config: AppConfig): Promise<App> {
@@ -102,6 +112,7 @@ export async function createApp(config: AppConfig): Promise<App> {
   });
   const core = new MockCoreBanking(config.coreReserveTwd);
   const ops = new OperationsService(wallets, router, signer, core, audit);
+  ops.anomaly = { ...ops.anomaly, ...config.anomaly };
 
   audit.append({
     actor: "SYSTEM", actorName: "系統", role: "system", action: "SYSTEM_START", result: "INFO",
@@ -110,7 +121,13 @@ export async function createApp(config: AppConfig): Promise<App> {
 
   if (config.demoMode && besu.mode === "sim" && canton.mode === "sim") await seedDemo(ops);
   await ops.reconcile();
-  return { config, audit, auth, otp, pam, ops, router, wallets, core, signer, metrics };
+  const archive = new ArchiveStore(config.housekeeping.archiveDir);
+  const batch = createBatch({ ops, audit, archive, onlineDays: config.housekeeping.onlineDays, timeZone: config.batch.timeZone });
+  const apiAuth = config.api ? new ApiAuthenticator(config.api) : undefined;
+  // Attached after the demo seed, so start-up data does not trigger notifications.
+  const webhooks = config.webhooks ? new WebhookDispatcher(config.webhooks, audit) : undefined;
+  webhooks?.attach();
+  return { config, audit, auth, otp, pam, ops, router, wallets, core, signer, metrics, batch, archive, apiAuth, webhooks };
 }
 
 /** Opening balances for the demo, created through the real maker/checker path. */

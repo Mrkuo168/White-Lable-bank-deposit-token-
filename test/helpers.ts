@@ -1,10 +1,13 @@
 import { fileURLToPath } from "node:url";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createApp } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
 import { ROLE_ENTITLEMENTS } from "../src/auth/roles.js";
 
 export async function testApp(extra: Record<string, string> = {}) {
-  const config = loadConfig({ DEMO_MODE: "true", OTP_SEED: "test-seed-0123456789abcdef", DATA_DIR: fileURLToPath(new URL("../data", import.meta.url)), ...extra });
+  const config = loadConfig({ DEMO_MODE: "true", OTP_SEED: "test-seed-0123456789abcdef", DATA_DIR: fileURLToPath(new URL("../data", import.meta.url)), ARCHIVE_DIR: mkdtempSync(join(tmpdir(), "twdtd-archive-")), ...extra });
   return createApp(config);
 }
 

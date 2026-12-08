@@ -1,0 +1,23 @@
+project_id = "CHANGE-ME"
+region     = "asia-east1"
+
+# Jump hosts / admin VPN ranges allowed to reach the private GKE API.
+master_authorized_cidrs = {
+  bank-jump-hosts = "10.10.0.0/24"
+}
+
+# Bank data-centre ranges reachable over HA VPN or Interconnect.
+onprem_cidrs = ["10.0.0.0/12"]
+
+# HA VPN: leave null if Dedicated / Partner Interconnect is used.
+# Put the shared secrets in a *.auto.tfvars that is never committed, or
+# TF_VAR_ha_vpn from Secret Manager in the pipeline.
+ha_vpn = null
+
+# Organisation access policy for VPC Service Controls (empty = skip).
+access_policy_id = ""
+vpc_sc_dry_run   = true
+
+# Lock the archive bucket's 10-year retention. IRREVERSIBLE — set only after
+# the records-management owner has signed off.
+lock_archive_retention = false

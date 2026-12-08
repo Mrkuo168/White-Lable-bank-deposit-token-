@@ -91,7 +91,23 @@ const ACTION = {
   CSI_SIGNED: "CSI 簽章", CHAIN_SUBMIT: "送鏈", SETTLED: "結算完成", SETTLEMENT: "結算", INVARIANT_CHECK: "全域不變量",
   ANOMALY_DETECTED: "異常偵測", KILL_SWITCH_ON: "緊急暫停", KILL_SWITCH_OFF: "恢復受理",
   AUDIT_VIEW: "檢視稽核軌跡", AUDIT_VERIFY: "驗證雜湊鏈", AUDIT_EXPORT: "匯出 CSV", ACCESS_DENIED: "越權嘗試", SYSTEM_VIEW: "檢視系統設定",
+  CONFIG_LIMITS: "參數異動", BATCH_RUN: "批次作業", HOUSEKEEPING: "歷史資料移轉", ARCHIVE_VERIFY: "封存驗證", API_QUERY: "API 查詢", API_AUTH: "API 認證",
 };
+
+/** "field: before → after" for every changed field of an audit entry (R-19). */
+function changeList(e) {
+  if (e.before === undefined && e.after === undefined) return "";
+  if (e.before === null) return h`<ul class="chg"><li><span class="muted">新增</span> → <b>${e.after?.status ?? ""}</b></li></ul>`;
+  const flat = (o, p = "", out = {}) => {
+    if (o && typeof o === "object") for (const [k, v] of Object.entries(o)) flat(v, p ? `${p}.${k}` : k, out);
+    else if (p) out[p] = o;
+    return out;
+  };
+  const b = flat(e.before ?? {}), a = flat(e.after ?? {});
+  const keys = [...new Set([...Object.keys(b), ...Object.keys(a)])].filter((k) => JSON.stringify(b[k]) !== JSON.stringify(a[k]));
+  const fmt = (v) => (v === undefined || v === null ? "—" : String(v));
+  return h`<ul class="chg">${keys.slice(0, 6).map((k) => h`<li><span class="mono">${k}</span> ${fmt(b[k])} → <b>${fmt(a[k])}</b></li>`)}</ul>`;
+}
 const ROLE_TAG = { maker: ["經辦", ""], checker: ["覆核主管", "ok"], audit: ["內稽內控", "vio"], admin: ["特權 JIT", "warn"] };
 const chainTag = (c) => h`<span class="tag ${c === "BESU" ? "besu" : "canton"}">${c === "BESU" ? "Besu" : "Canton"}</span>`;
 const statusTag = (s) => h`<span class="tag ${STATUS[s]?.[1] ?? ""}">${STATUS[s]?.[0] ?? s}</span>`;
@@ -547,7 +563,7 @@ function viewAudit() {
     <div class="row"><h2>稽核軌跡</h2><span class="spacer"></span>
       <button class="btn s" data-act="verify">驗證雜湊鏈</button>
       <button class="btn p" data-act="export">匯出 CSV</button></div>
-    <p class="muted small">每筆紀錄含人員、角色、時間、金額、結果與帳本交易編號，以 SHA-256 前後串接；登入、檢視、被拒、匯出皆留證。</p>
+    <p class="muted small">每筆紀錄含人員、角色、日期時間、金額、結果、帳本交易編號，以及資料異動的變更前／變更後內容，以 SHA-256 前後串接；登入、檢視、被拒、匯出皆留證。</p>
     ${A.verify ? h`<div class="alert ${A.verify.ok ? "ok" : "bad"}">${A.verify.ok ? `雜湊鏈完整：已驗證 ${A.verify.checked} 筆，最新雜湊 ${short(A.verify.head, 12)}` : `雜湊鏈於第 ${A.verify.brokenAt} 筆斷裂，可能遭竄改`}</div>` : ""}
     <form id="f-audit" class="filters">
       <div class="fld"><label for="a-action">動作</label><select id="a-action"><option value="">全部</option>${Object.entries(ACTION).map(([k, l]) => h`<option value="${k}" ${f.action === k ? "selected" : ""}>${l}</option>`)}</select></div>
@@ -559,13 +575,14 @@ function viewAudit() {
   </div>
   <div class="card">
     <div class="row"><h3>紀錄（顯示最新 ${Math.min(A.limit, A.entries.length)} / 共 ${A.total} 筆）</h3></div>
-    <div class="tbl-wrap"><table class="resp"><thead><tr><th>#</th><th>時間</th><th>人員</th><th>動作</th><th>結果</th><th>對象／金額</th><th>說明</th><th>帳本交易</th><th>雜湊</th></tr></thead><tbody>
+    <div class="tbl-wrap"><table class="resp"><thead><tr><th>#</th><th>時間</th><th>人員</th><th>動作</th><th>結果</th><th>對象／金額</th><th>說明</th><th>變更前 → 變更後</th><th>帳本交易</th><th>雜湊</th></tr></thead><tbody>
     ${A.entries.slice(0, A.limit).map((e) => h`<tr>
       <td data-l="#" class="num">${e.seq}</td><td data-l="時間" class="nowrap small">${tpe(e.ts)}</td>
       <td data-l="人員" class="small">${e.actorName || ""}<div class="muted num">${e.actor}</div></td>
       <td data-l="動作">${ACTION[e.action] || e.action}</td><td data-l="結果"><span class="tag ${RESULT[e.result]?.[1]}">${RESULT[e.result]?.[0] || e.result}</span></td>
       <td data-l="對象／金額" class="small">${e.target || ""}${e.amount ? h`<div class="num">${twd(e.amount)}</div>` : ""}${e.chain ? chainTag(e.chain) : ""}</td>
       <td data-l="說明" class="small">${e.detail || ""}</td>
+      <td data-l="變更前 → 變更後" class="small">${changeList(e)}</td>
       <td data-l="帳本交易"><code>${short(e.chainRef, 8)}</code></td><td data-l="雜湊"><code title="${e.hash}">${short(e.hash, 6)}</code></td></tr>`)}
     </tbody></table></div>
     ${A.entries.length > A.limit ? h`<button class="btn s block mt" data-act="more">顯示更多</button>` : ""}
@@ -600,9 +617,23 @@ function viewSystem() {
     <div class="card"><h3>稽核與額度</h3><dl class="kv"><dt>稽核筆數</dt><dd class="num">${s.audit.entries}</dd><dt>最新雜湊</dt><dd><code>${short(s.audit.head, 12)}</code></dd>
       ${Object.entries(s.limits.perRequest).map(([k, v]) => h`<dt>${TYPE_LABEL[k]}上限</dt><dd class="num">${twd(v)}</dd>`)}<dt>每鏈流通上限</dt><dd class="num">${twd(s.limits.supplyCapPerChain)}</dd></dl></div>
   </div>
+  ${S.batch ? viewBatch() : ""}
   <div class="card"><h3>託管錢包設定</h3><div class="tbl-wrap"><table class="resp"><thead><tr><th>ID</th><th>名稱</th><th>白名單</th><th>Besu 地址</th><th>Canton Party</th></tr></thead><tbody>
     ${s.wallets.map((w) => h`<tr><td data-l="ID" class="mono">${w.id}</td><td data-l="名稱">${w.name}</td><td data-l="白名單">${w.whitelisted ? "是" : "否"}</td><td data-l="Besu"><code>${short(w.besuAddress, 8)}</code></td><td data-l="Canton"><code>${short(w.cantonParty, 12)}</code></td></tr>`)}
   </tbody></table></div></div>`;
+}
+
+const RUN = { SUCCESS: ["成功", "ok"], FAILED: ["失敗", "bad"], RUNNING: ["執行中", "warn"], SKIPPED: ["略過", "mut"] };
+function viewBatch() {
+  const b = S.batch;
+  const canRun = S.session.entitlements.includes("BATCH_RUN");
+  return h`<div class="card"><div class="row"><h3>批次作業</h3><span class="spacer"></span><span class="small muted">排程：${b.scheduler === "internal" ? "系統內建" : "外部排程系統"}・${b.timeZone}</span></div>
+    <div class="tbl-wrap"><table class="resp"><thead><tr><th>作業</th><th>排程</th><th>最近執行</th><th>結果</th>${canRun ? h`<th></th>` : ""}</tr></thead><tbody>
+    ${b.jobs.map((j) => h`<tr><td data-l="作業">${j.label}<div class="muted mono small">${j.name}</div></td><td data-l="排程" class="num">每日 ${j.at}</td>
+      <td data-l="最近執行" class="small">${j.lastRun ? h`${tpe(j.lastRun.endedAt || j.lastRun.startedAt)}<div class="muted">${j.lastRun.businessDate}・${j.lastRun.trigger}・第 ${j.lastRun.attempts} 次</div>` : h`<span class="muted">尚未執行</span>`}</td>
+      <td data-l="結果" class="small">${j.lastRun ? h`<span class="tag ${RUN[j.lastRun.status][1]}">${RUN[j.lastRun.status][0]}</span> ${j.lastRun.summary || j.lastRun.error || ""}` : ""}</td>
+      ${canRun ? h`<td><button class="btn s" data-act="batch-run" data-v="${j.name}">立即執行</button></td>` : ""}</tr>`)}
+    </tbody></table></div></div>`;
 }
 
 // --------------------------------------------------------------------------
@@ -843,7 +874,7 @@ async function load() {
     if (e.includes("CUSTODY_VIEW")) jobs.push(api("/api/overview").then((o) => (S.overview = o)));
     if (e.some((x) => x.startsWith("REQUEST_") || x === "APPROVE")) jobs.push(api("/api/requests").then((r) => (S.requests = r.requests)));
     if (S.tab === "audit") jobs.push(loadAudit());
-    if (S.tab === "system") jobs.push(api("/api/system").then((s) => (S.system = s)));
+    if (S.tab === "system") jobs.push(api("/api/system").then((s) => (S.system = s)), api("/api/batch").then((b) => (S.batch = b)).catch(() => (S.batch = null)));
     if (S.tab === "security") jobs.push(api("/api/security/overview").then((s) => (S.security = s)));
     await Promise.all(jobs);
   } catch (err) {
@@ -896,6 +927,11 @@ root.addEventListener("click", async (ev) => {
     case "open": S.drawer = v; render(); break;
     case "close-drawer": if (ev.target === t || t.tagName === "BUTTON") { S.drawer = null; render(); } break;
     case "more": S.audit.limit += 50; render(); break;
+    case "batch-run": {
+      const r = await api(`/api/batch/${encodeURIComponent(v)}/run`, { method: "POST", body: { force: true } }).catch((e) => toast(e.message));
+      if (r) toast(`${v}：${RUN[r.run.status][0]}　${r.run.summary || r.run.error || ""}`);
+      load(); break;
+    }
     case "verify": S.audit.verify = await api("/api/audit/verify"); await loadAudit(); render(); break;
     case "export": window.location.href = "/api/audit/export.csv?" + auditQuery(); setTimeout(() => loadAudit().then(render), 800); break;
   }

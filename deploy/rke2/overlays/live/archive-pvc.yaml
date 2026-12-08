@@ -1,0 +1,11 @@
+# Write-once archive for house keeping (R-27). Sync this volume to retention-locked
+# object storage (S3 Object Lock / GCS Bucket Lock / Azure immutable blob / WORM share).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: twdtd-archive
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 50Gi
