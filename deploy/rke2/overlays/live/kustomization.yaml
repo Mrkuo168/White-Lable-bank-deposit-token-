@@ -33,6 +33,10 @@ configMapGenerator:
       - API_JWT_AUDIENCE=twdtd-api
       - API_REQUIRE_MTLS=true
       - API_CLIENT_CERT_HEADER=x-forwarded-tls-client-cert
+      # R-15 notifications: subscriptions (with HMAC secrets) come from a Secret
+      # created out of band (kubectl create secret generic twdtd-webhooks --from-file=subscriptions.json)
+      - WEBHOOK_SUBSCRIPTIONS_FILE=/etc/twdtd-webhooks/subscriptions.json
+      - WEBHOOK_ALLOWED_HOSTS=erp-gw.bank.internal,core-notify.bank.internal,siem.bank.internal
 patches:
   - target: { kind: Deployment, name: twdtd-console }
     patch: |-
@@ -48,6 +52,12 @@ patches:
       - op: add
         path: /spec/template/spec/containers/0/volumeMounts/-
         value: { name: api-jwks, mountPath: /etc/twdtd-api, readOnly: true }
+      - op: add
+        path: /spec/template/spec/volumes/-
+        value: { name: webhooks, secret: { secretName: twdtd-webhooks, defaultMode: 256 } } # 0400
+      - op: add
+        path: /spec/template/spec/containers/0/volumeMounts/-
+        value: { name: webhooks, mountPath: /etc/twdtd-webhooks, readOnly: true }
       - op: replace
         path: /spec/template/spec/volumes/1
         value: { name: archive, persistentVolumeClaim: { claimName: twdtd-archive } }

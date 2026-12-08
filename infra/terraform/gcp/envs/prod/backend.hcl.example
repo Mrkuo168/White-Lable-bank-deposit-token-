@@ -1,0 +1,4 @@
+# terraform init -backend-config=backend.hcl
+# Create the bucket first (versioning on, CMEK, uniform access, no public access).
+bucket = "CHANGE-ME-twdtd-tfstate"
+prefix = "envs/prod"

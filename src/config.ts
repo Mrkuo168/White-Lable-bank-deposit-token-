@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { ApiAuthConfig } from "./auth/apiClient.js";
+import type { WebhookConfig } from "./notify/webhooks.js";
 
 export interface AppConfig {
   port: number;
@@ -21,6 +22,8 @@ export interface AppConfig {
   metricsPort: number;
   /** System-to-system API (OAuth 2.0 bearer JWT, optional mTLS binding). Unset: /api/v1 is closed. */
   api?: ApiAuthConfig;
+  /** Outbound notifications (R-15). Unset: no webhooks are sent. */
+  webhooks?: WebhookConfig;
   /** Overrides for the mint/burn anomaly rules (tuning per environment, e.g. a load-test stage). */
   anomaly: Partial<{ windowMinutes: number; velocityMax: number; duplicateWindowMinutes: number; makerBurstMax: number; makerBurstWindowMinutes: number }>;
   /** Requests per minute per source IP for state-changing calls (console). */
@@ -78,6 +81,19 @@ function apiConfig(env: NodeJS.ProcessEnv): ApiAuthConfig | undefined {
   };
 }
 
+function webhookConfig(env: NodeJS.ProcessEnv, demoMode: boolean): WebhookConfig | undefined {
+  if (!env.WEBHOOK_SUBSCRIPTIONS_FILE) return undefined;
+  const subs = JSON.parse(readFileSync(env.WEBHOOK_SUBSCRIPTIONS_FILE, "utf8"));
+  if (!Array.isArray(subs)) throw new Error("WEBHOOK_SUBSCRIPTIONS_FILE must hold a JSON array");
+  return {
+    subscriptions: subs,
+    allowedHosts: (env.WEBHOOK_ALLOWED_HOSTS ?? "").split(",").map((x) => x.trim()).filter(Boolean),
+    // Plain-http loopback receivers are for tests / local demos only.
+    allowHttpLoopback: demoMode && bool(env.WEBHOOK_ALLOW_HTTP_LOOPBACK, false),
+    timeoutMs: Number(env.WEBHOOK_TIMEOUT_MS || 5000),
+  };
+}
+
 function readJson(path: string | undefined): Record<string, string> | undefined {
   return path ? JSON.parse(readFileSync(path, "utf8")) : undefined;
 }
@@ -127,6 +143,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     metricsPort: Number(env.METRICS_PORT || 9464),
     auditStdout: bool(env.AUDIT_STDOUT, true),
     api: apiConfig(env),
+    webhooks: webhookConfig(env, demoMode),
     writeRatePerMin: Math.max(1, Number(env.WRITE_RATE_PER_MIN || 120)),
     anomaly: Object.fromEntries(
       (

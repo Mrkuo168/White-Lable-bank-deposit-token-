@@ -1,0 +1,9 @@
+output "gke_cluster" { value = module.gke.cluster_name }
+output "cloudsql_connection_name" { value = module.cloudsql.connection_name }
+output "cloudsql_private_ip" { value = module.cloudsql.private_ip }
+output "registry" { value = module.storage.registry }
+output "archive_bucket" { value = module.storage.archive_bucket }
+output "token_signer_key" { value = module.kms.token_signer_key_id }
+output "canton_keys" { value = module.kms.canton_key_ids }
+output "ledger_nodes" { value = module.ledger.instances }
+output "workload_identity" { value = module.workload_identity.emails }

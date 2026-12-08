@@ -9,3 +9,9 @@ screenshots/tmp/
 dist/
 var/
 perf/results/
+.terraform/
+*.tfstate*
+*.tfvars
+!*.tfvars.example
+backend.hcl
+reports/

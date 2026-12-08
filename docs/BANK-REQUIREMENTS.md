@@ -1,12 +1,15 @@
-# 銀行技術需求實作說明（R-14、R-19、R-26、R-27、R-31、R-32）
+# 銀行技術需求實作說明（R-01、R-14、R-15、R-19、R-25、R-26、R-27、R-31、R-32）
 
-本文件說明一家國內銀行技術需求中下列六項，在本平台的實作方式、設定與驗證方法。
+本文件說明一家國內銀行技術需求中下列九項，在本平台的實作方式、設定與驗證方法。
 編號沿用需求回覆書的 R-xx。
 
 | 編號 | 需求 | 本次實作 | 程式 |
 |---|---|---|---|
+| R-01 | 雲端以 Terraform 1.5.7 建置 | GCP（asia-east1）Terraform 模組：私有區域 GKE、Cloud SQL PG16 HA、Cloud KMS/HSM（含 secp256k1）、RHEL 9 帳本 VM、PSC＋VPC-SC、HA VPN、封存桶、SIEM 匯出 | `infra/terraform/gcp/` |
 | R-14 | API 完整認證及授權 | 系統間 API `/api/v1`：OAuth 2.0 Client Credentials（JWT）+ scope + 用戶端白名單 + mTLS 憑證綁定（RFC 8705） | `src/auth/apiClient.ts`、`src/server.ts`、`deploy/rke2/overlays/live/api-mtls.yaml` |
+| R-15 | API 文件、交易查詢、通知回傳 | OpenAPI 3.1 文件（`/api/v1/openapi.json`）；Webhook 通知（Standard Webhooks 簽章、重送、DEAD 告警、手動重送 API） | `src/api/openapi.ts`、`src/notify/webhooks.ts`、`docs/openapi.json` |
 | R-19 | 稽核軌跡含變更日期、時間、人員、變更前、變更後 | 稽核紀錄新增 `before`／`after`，納入雜湊鏈；參數異動 API；畫面與 CSV 欄位 | `src/audit/auditLog.ts`、`src/domain/operations.ts`、`web/app.js` |
+| R-25 | 上線前資安檢測（Checkmarx／Fortify 或第三方報告） | CI 自動產生資安檢測證據包（各工具原始報告＋SHA-256＋摘要）；商用 SAST 與第三方滲透測試流程 | `scripts/security-evidence.mjs`、`docs/SECURITY-EVIDENCE.md` |
 | R-26 | 批次作業排程、監控、異常處理 | 批次框架：排程、冪等、單一執行、重試、告警、稽核；4 個作業 | `src/batch/runner.ts`、`src/batch/jobs.ts` |
 | R-27 | 備存與歷史資料管理（House Keeping） | 已結案資料移轉至一次寫入封存區（SHA-256 清單）、稽核軌跡分段封存與每日錨定 | `src/batch/archive.ts`、`src/batch/jobs.ts` |
 | R-31 | Checkmarx／CodeScan 無中風險以上弱點 | CI 改為中風險以上即阻擋；本文件第 5 節為送檢流程 | `.github/workflows/ci.yml` |
@@ -29,6 +32,7 @@
   | `twdtd.requests.read` | `GET /api/v1/requests`（交易查詢，支援 status、from、to、limit）、`GET /api/v1/requests/{id}`（含已封存資料） |
   | `twdtd.ledger.read` | `GET /api/v1/reconciliation`（即時對帳） |
   | `twdtd.batch.run` | `POST /api/v1/batch/{job}/run`（排程系統觸發批次） |
+  | `twdtd.webhooks.manage` | `GET /api/v1/webhooks`（通知紀錄）、`POST /api/v1/webhooks/deliveries/{id}/redeliver`（R-15） |
 
 - **mTLS 憑證綁定**：API 使用獨立主機 `twdtd-api.bank.internal`。
   - Traefik 以 `RequireAndVerifyClientCert` 驗證用戶端憑證，再以 `passTLSClientCert` 轉送給應用程式。
@@ -176,3 +180,32 @@ BASE_URL=http://127.0.0.1:8080 VUS=20 DURATION=60 REPORT=perf/results/run.json n
 - **寫入序列化**：所有寫入在單一序列中處理（`exclusive`），目的是避免餘額檢查競態。這是單機吞吐上限的主因。正式版依擁有者分區平行處理（ADR-12）。
 - **資料量拖慢回應**：線上申請筆數增加後，延遲隨之上升，尖峰時最大延遲約 6.5 秒。原因是異常規則與清單目前以全表掃描計算。正式版改用 PostgreSQL 索引查詢，並由 house keeping 控制線上資料量。
 - **帳本與 HSM 延遲未計入**：實鏈 Canton 送出（PoC 約 2–5 TPS）與 HSM 簽章延遲需在銀行壓測環境重測。目標 TPS 待銀行提供。
+
+## 7. R-01 Terraform 1.5.7（GCP）
+
+模組在 `infra/terraform/gcp/`，說明見該目錄 `README.md`。要點：
+
+- **版本**：`required_version = "= 1.5.7"`（最後一版 MPL-2.0），Google provider `~> 8.0`，lock 檔納入版控。CI 下載 1.5.7 時比對 SHA-256。
+- **資源**：專用 VPC（無預設網際網路路由）、PSC 存取 Google API（restricted bundle）、私有區域 GKE（Dataplane V2、Workload Identity、etcd CMEK、Binary Authorization、Shielded Nodes）、Cloud SQL PostgreSQL 16 區域 HA（私有 IP、CMEK、PITR、pgaudit、IAM 登入）、Cloud KMS HSM 金鑰（CMEK、`EC_SIGN_SECP256K1_SHA256` 代幣簽章、Canton 金鑰）、RHEL 9 帳本 VM（Shielded VM、OS Login 2FA、無外部 IP）、Artifact Registry（不可變 tag）、10 年保存封存桶、稽核日誌匯出至 Pub/Sub 給 SIEM、HA VPN、VPC-SC（預設 dry-run）。
+- **驗證**：`terraform fmt`、`terraform validate`、Checkov（340 項通過、0 項失敗、5 項附理由豁免）。尚未對真實專案 `plan`／`apply`，需銀行 GCP 專案與權限。
+
+## 8. R-15 API 文件與通知回傳
+
+說明見 `docs/API.md`。
+
+- **API 文件**：OpenAPI 3.1（`docs/openapi.json`，執行中可由 `GET /api/v1/openapi.json` 取得）。由 `src/api/openapi.ts` 產生，測試確認每個 `/api/v1` 路由都有文件、所有 `$ref` 可解析；CI 確認文件與程式一致。
+- **交易查詢**：沿用 R-14 的 `/api/v1/requests`、`/api/v1/requests/{id}`。
+- **通知回傳（Webhook）**：
+  - 事件：申請建立、核准、退回、取消、結算完成、結算失敗、暫停受理、恢復受理、批次完成、批次失敗。
+  - 事件來自稽核軌跡，每則通知附稽核序號與雜湊，可與稽核紀錄核對。內容只含編號、金額、結果，不含行員姓名；完整資料由接收端以 API 查詢。
+  - 簽章採 Standard Webhooks（HMAC-SHA256；`webhook-id`、`webhook-timestamp`、`webhook-signature`），接收端拒絕 5 分鐘以前的訊息，以 `webhook-id` 去重。
+  - 失敗重送：5 秒、30 秒、2 分、10 分、30 分、2 小時、6 小時，之後標記 DEAD 並寫入稽核告警；可由 API 手動重送（同一事件編號）。
+  - SSRF 防護：訂閱只能由掛載檔設定（不能由 API 新增）、只允許 https、主機須在 `WEBHOOK_ALLOWED_HOSTS`、不跟隨轉址、5 秒逾時；K8s NetworkPolicy 另限制對外目的地。
+
+## 9. R-25 上線前資安檢測
+
+說明見 `docs/SECURITY-EVIDENCE.md`。
+
+- CI 的 `evidence` 工作收集各檢測工具的原始報告（Vitest、npm audit、Semgrep JSON／SARIF、Slither、Trivy、CycloneDX SBOM、Checkov、壓測結果、OpenAPI），計算 SHA-256，產生 `SECURITY-EVIDENCE.md`，以 artifact `security-evidence-pack` 保存 90 天。
+- 此證據包是開源工具的自動化結果，**不取代**銀行要求的 Checkmarx／Fortify 報告或第三方檢測報告。文件列出送檢範圍、時程與交付格式。
+

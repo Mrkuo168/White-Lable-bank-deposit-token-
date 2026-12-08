@@ -16,7 +16,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "screenshots": "node scripts/screenshots.mjs",
-    "perf": "node perf/loadtest.mjs"
+    "perf": "node perf/loadtest.mjs",
+    "openapi": "tsx scripts/openapi.ts"
   },
   "dependencies": {
     "ethers": "^6.17.0"

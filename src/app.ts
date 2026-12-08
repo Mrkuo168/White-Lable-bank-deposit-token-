@@ -26,6 +26,7 @@ import { ApiAuthenticator } from "./auth/apiClient.js";
 import { ArchiveStore } from "./batch/archive.js";
 import { createBatch } from "./batch/jobs.js";
 import { BatchRunner } from "./batch/runner.js";
+import { WebhookDispatcher } from "./notify/webhooks.js";
 
 export interface App {
   config: AppConfig;
@@ -40,6 +41,7 @@ export interface App {
   signer: LocalKeySigner;
   metrics: SecurityMetrics;
   batch: BatchRunner;
+  webhooks?: WebhookDispatcher;
   archive: ArchiveStore;
   /** System-to-system API authenticator; undefined = /api/v1 closed. */
   apiAuth?: ApiAuthenticator;
@@ -122,7 +124,10 @@ export async function createApp(config: AppConfig): Promise<App> {
   const archive = new ArchiveStore(config.housekeeping.archiveDir);
   const batch = createBatch({ ops, audit, archive, onlineDays: config.housekeeping.onlineDays, timeZone: config.batch.timeZone });
   const apiAuth = config.api ? new ApiAuthenticator(config.api) : undefined;
-  return { config, audit, auth, otp, pam, ops, router, wallets, core, signer, metrics, batch, archive, apiAuth };
+  // Attached after the demo seed, so start-up data does not trigger notifications.
+  const webhooks = config.webhooks ? new WebhookDispatcher(config.webhooks, audit) : undefined;
+  webhooks?.attach();
+  return { config, audit, auth, otp, pam, ops, router, wallets, core, signer, metrics, batch, archive, apiAuth, webhooks };
 }
 
 /** Opening balances for the demo, created through the real maker/checker path. */

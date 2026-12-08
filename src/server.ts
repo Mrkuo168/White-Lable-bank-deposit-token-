@@ -13,6 +13,8 @@ import { HttpError } from "./util.js";
 import { securityOverview } from "./security/overview.js";
 import { API_SCOPES, ApiClient, ApiScope } from "./auth/apiClient.js";
 import { Trigger } from "./batch/runner.js";
+import { openApiDocument } from "./api/openapi.js";
+import type { DeliveryStatus } from "./notify/webhooks.js";
 
 const WEB_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "web");
 const MIME: Record<string, string> = {
@@ -400,6 +402,27 @@ export function buildHandler(app: App) {
     return { run: await app.batch.run(job, { trigger: "API" as Trigger, by: `api:${c.clientId}`, businessDate: ctx.body.businessDate, force: ctx.body.force === true }) };
   });
 
+  // --- R-15: OpenAPI document and notification (webhook) management ---------
+  const openapi = JSON.stringify(openApiDocument());
+  route("GET", "/api/v1/openapi.json", () => JSON.parse(openapi));
+
+  route("GET", "/api/v1/webhooks", (ctx) => {
+    const c = needClient(ctx, API_SCOPES.WEBHOOKS_MANAGE);
+    if (!app.webhooks) throw new HttpError(404, "NOT_FOUND", "未設定通知訂閱");
+    const q = ctx.url.searchParams;
+    const status = q.get("status") as DeliveryStatus | null;
+    if (status && !["PENDING", "RETRYING", "DELIVERED", "DEAD"].includes(status)) throw new HttpError(400, "BAD_QUERY", "status 不正確");
+    const limit = Math.min(500, Math.max(1, Number(q.get("limit") ?? 100) || 100));
+    apiAudit(ctx, c, "API_QUERY", `查詢通知紀錄；status=${status ?? "*"}`);
+    return { subscriptions: app.webhooks.subscriptions(), deliveries: app.webhooks.list({ status: status ?? undefined, limit }) };
+  });
+
+  route("POST", "/api/v1/webhooks/deliveries/:id/redeliver", async (ctx, [id]) => {
+    const c = needClient(ctx, API_SCOPES.WEBHOOKS_MANAGE);
+    if (!app.webhooks) throw new HttpError(404, "NOT_FOUND", "未設定通知訂閱");
+    return { delivery: await app.webhooks.redeliver(id, `api:${c.clientId}`) };
+  });
+
   route("POST", "/api/system/limits", (ctx) => {
     const s = need(ctx, "SYSTEM_CONFIG");
     return { limits: app.ops.updateLimits(actor(s, ctx.ip), ctx.body.limits, String(ctx.body.reason ?? "")) };
@@ -529,6 +552,11 @@ async function main() {
   if (config.batch.scheduler === "internal") {
     const batchTimer = setInterval(() => app.batch.tick().catch((e) => console.error("batch", e)), 60_000);
     batchTimer.unref();
+  }
+  if (app.webhooks) {
+    const hooks = app.webhooks;
+    const webhookTimer = setInterval(() => hooks.tick().catch((e) => console.error("webhooks", e)), 5_000);
+    webhookTimer.unref();
   }
   if (config.metricsToken) {
     const metricsServer = createServer(buildMetricsHandler(app));

@@ -20,6 +20,7 @@ export const API_SCOPES = {
   REQUESTS_READ: "twdtd.requests.read",
   LEDGER_READ: "twdtd.ledger.read",
   BATCH_RUN: "twdtd.batch.run",
+  WEBHOOKS_MANAGE: "twdtd.webhooks.manage",
 } as const;
 export type ApiScope = (typeof API_SCOPES)[keyof typeof API_SCOPES];
 
