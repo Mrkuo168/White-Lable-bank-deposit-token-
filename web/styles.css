@@ -280,3 +280,8 @@ td .meter { width: 70px; display: inline-block; margin: 0 6px 0 0; vertical-alig
 ul.chg { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
 ul.chg li { overflow-wrap: anywhere; max-width: 260px; }
 ul.chg li b { color: var(--navy, #1f3c88); }
+
+/* application scenarios */
+.grid2 { display: grid; grid-template-columns: minmax(240px, 1fr) 2.4fr; gap: 14px; align-items: start; }
+@media (max-width: 900px) { .grid2 { grid-template-columns: 1fr; } }
+table.mini tr.on td { background: var(--pri100); font-weight: 600; }

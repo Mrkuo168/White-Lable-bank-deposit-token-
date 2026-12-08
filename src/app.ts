@@ -27,6 +27,8 @@ import { ArchiveStore } from "./batch/archive.js";
 import { createBatch } from "./batch/jobs.js";
 import { BatchRunner } from "./batch/runner.js";
 import { WebhookDispatcher } from "./notify/webhooks.js";
+import { ProgrammablePlatform } from "./programmable/platform.js";
+import { ScenarioRun } from "./programmable/scenarios.js";
 
 export interface App {
   config: AppConfig;
@@ -45,6 +47,9 @@ export interface App {
   archive: ArchiveStore;
   /** System-to-system API authenticator; undefined = /api/v1 closed. */
   apiAuth?: ApiAuthenticator;
+  /** Client application scenarios (programmable deposit tokens, simulated ledger). */
+  programmable: ProgrammablePlatform;
+  scenarioRuns: ScenarioRun[];
 }
 
 export async function createApp(config: AppConfig): Promise<App> {
@@ -127,7 +132,8 @@ export async function createApp(config: AppConfig): Promise<App> {
   // Attached after the demo seed, so start-up data does not trigger notifications.
   const webhooks = config.webhooks ? new WebhookDispatcher(config.webhooks, audit) : undefined;
   webhooks?.attach();
-  return { config, audit, auth, otp, pam, ops, router, wallets, core, signer, metrics, batch, archive, apiAuth, webhooks };
+  const programmable = new ProgrammablePlatform({ audit, signer });
+  return { config, audit, auth, otp, pam, ops, router, wallets, core, signer, metrics, batch, archive, apiAuth, webhooks, programmable, scenarioRuns: [] };
 }
 
 /** Opening balances for the demo, created through the real maker/checker path. */

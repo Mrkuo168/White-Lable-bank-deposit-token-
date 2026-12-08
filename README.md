@@ -7,7 +7,8 @@
 3. **稽核軌跡**：SHA-256 雜湊鏈，含登入、拒絕、檢視、匯出；一鍵驗證；CSV 匯出（Excel 可直接開啟中文）。
 4. **資安監控與防護**：「資安監控」分頁（稽核員、JIT 管理員）彙整網路、工作負載、身分、金鑰、交易行為、帳本、SLO 99.999% 與事件；鑄造／銷毀異常偵測（速率、重複參考、經辦連續申請）；Kill switch 緊急暫停；Prometheus 指標與 Grafana／Falco／Wazuh 設定即程式碼。
 5. **系統介接與維運**：系統間 API（OAuth 2.0 JWT + mTLS 憑證綁定）、稽核軌跡記錄變更前／變更後、批次作業（日終對帳、稽核錨定、House Keeping）、壓力測試腳本、OpenAPI 3.1 與 Webhook 通知、GCP Terraform 1.5.7 模組與上線前資安檢測證據包，見 [銀行技術需求實作](docs/BANK-REQUIREMENTS.md)。
-6. **多鏈後端**：Chain Router 依 CSI 的 `chain` 欄位分流到 Besu（EVM）或 Canton（Daml）；同一把銀行金鑰簽 EIP-712；全域不變量「Besu + Canton 流通量 = 存款負債」。
+6. **17 個客戶應用案例**：「應用案例」分頁與 `/api/scenarios`，以帳本無關的可程式化合約層（白名單憑證、條件支付、同步交割 DvP／PvP、授權額度、貸款、擔保品、付款憑證、財金跨行）實作零售 01–10 與批發 11–17 的完整流程與例外路徑，見 [應用案例](docs/SCENARIOS.md)。
+7. **多鏈後端**：Chain Router 依 CSI 的 `chain` 欄位分流到 Besu（EVM）或 Canton（Daml）；同一把銀行金鑰簽 EIP-712；全域不變量「Besu + Canton 流通量 = 存款負債」。
 
 > 示範用途：銀行、人員、錢包、PAM 群組均為虛構，不連任何真實系統。
 
@@ -51,6 +52,7 @@ npm run start:dev          # http://localhost:8080
 | `src/audit/` | 雜湊鏈稽核軌跡、CSV 匯出 |
 | `src/security/` | 異常偵測規則、Prometheus 指標、資安總覽 API、基礎設施模擬遙測 |
 | `src/chains/` | CSI v2、簽章、Chain Router、Besu／Canton 模擬與實鏈 adapter |
+| `src/programmable/` | 17 個應用案例：可程式化合約層、白名單憑證、客戶核心帳務（模擬）、規則式決策引擎、財金跨行介面 |
 | `web/` | 前端（繁中、RWD、無建置步驟、嚴格 CSP） |
 | `daml/` | Canton `DepositToken` Daml 套件與 Daml Script 測試 |
 | `contracts/` | Besu `Token`／`SettlementConsumer`／`KeyRegistry` 與 forge 測試 |
@@ -96,6 +98,7 @@ CI（`.github/workflows/ci.yml`）另跑 Daml 建置與測試、forge 測試、S
 - [GCP Terraform 1.5.7 模組](infra/terraform/gcp/README.md)
 - [地端部署手冊（RKE2）](docs/ONPREM-RKE2.md)
 - [資安監控與攻擊防護](docs/SECURITY-MONITORING.md)
+- [17 個客戶應用案例（可程式化存款代幣）](docs/SCENARIOS.md)
 
 ## 授權
 

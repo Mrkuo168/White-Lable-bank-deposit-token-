@@ -15,6 +15,7 @@ import { API_SCOPES, ApiClient, ApiScope } from "./auth/apiClient.js";
 import { Trigger } from "./batch/runner.js";
 import { openApiDocument } from "./api/openapi.js";
 import type { DeliveryStatus } from "./notify/webhooks.js";
+import { runScenario, scenarioCatalog } from "./programmable/scenarios.js";
 
 const WEB_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "web");
 const MIME: Record<string, string> = {
@@ -421,6 +422,34 @@ export function buildHandler(app: App) {
     const c = needClient(ctx, API_SCOPES.WEBHOOKS_MANAGE);
     if (!app.webhooks) throw new HttpError(404, "NOT_FOUND", "未設定通知訂閱");
     return { delivery: await app.webhooks.redeliver(id, `api:${c.clientId}`) };
+  });
+
+  // --- client application scenarios (programmable deposit tokens) --------------
+  route("GET", "/api/scenarios", (ctx) => {
+    need(ctx, "SCENARIO_VIEW");
+    return { ledger: app.programmable.ledger.mode, risk: app.programmable.risk.name, scenarios: scenarioCatalog(), runs: app.scenarioRuns.slice(-50).reverse().map(({ steps: _s, ...r }) => r) };
+  });
+
+  route("GET", "/api/scenarios/runs/:id", (ctx, [id]) => {
+    need(ctx, "SCENARIO_VIEW");
+    const r = app.scenarioRuns.find((x) => x.runId === id);
+    if (!r) throw new HttpError(404, "NOT_FOUND", "查無此執行紀錄");
+    return { run: r, txs: app.programmable.ledger.txs().filter((t) => r.steps.some((st) => st.txs.includes(t.txId))) };
+  });
+
+  route("POST", "/api/scenarios/:id/run", async (ctx, [id]) => {
+    const s = need(ctx, "SCENARIO_RUN");
+    if (!cfg.demoMode) throw new HttpError(409, "SCENARIO_SIM_ONLY", "應用案例目前僅在示範模式（模擬帳本）執行");
+    const variant = ctx.body.variant ? String(ctx.body.variant) : undefined;
+    const run = await runScenario(app.programmable, id, { variant, by: s.empId });
+    app.scenarioRuns.push(run);
+    if (app.scenarioRuns.length > 200) app.scenarioRuns.splice(0, app.scenarioRuns.length - 200);
+    return { run };
+  });
+
+  route("GET", "/api/programmable", (ctx) => {
+    need(ctx, "SCENARIO_VIEW");
+    return app.programmable.snapshot();
   });
 
   route("POST", "/api/system/limits", (ctx) => {
