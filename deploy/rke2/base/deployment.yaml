@@ -67,6 +67,12 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            - name: archive
+              mountPath: /var/lib/twdtd/archive
       volumes:
         - name: tmp
           emptyDir: { sizeLimit: 16Mi }
+        # Demo: ephemeral. The live overlay replaces it with a PVC that is synced
+        # to retention-locked object storage (see docs/BATCH-HOUSEKEEPING.md).
+        - name: archive
+          emptyDir: { sizeLimit: 1Gi }

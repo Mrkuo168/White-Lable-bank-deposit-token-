@@ -93,6 +93,25 @@ spec:
             summary: "帳本節點不健康"
             description: "{{ $labels.chain }} adapter 回報異常。"
             runbook_url: "https://git.bank.internal/twdtd/runbooks/-/blob/main/TwdtdChainDown.md"
+        - alert: "TwdtdBatchJobFailed"
+          expr: "twdtd_batch_last_status == 0"
+          labels:
+            severity: "high"
+            system: "twdtd"
+          annotations:
+            summary: "批次作業失敗"
+            description: "{{ $labels.job }} 最近一次執行失敗（已重試）。查看 /api/batch 執行紀錄與稽核 BATCH_RUN，修正後於主控台或排程系統重跑（作業具冪等性）。"
+            runbook_url: "https://git.bank.internal/twdtd/runbooks/-/blob/main/TwdtdBatchJobFailed.md"
+        - alert: "TwdtdBatchJobMissed"
+          expr: "(time() - twdtd_batch_last_success_timestamp_seconds{job=~\"eod-reconcile|audit-anchor\"}) > 26 * 3600 and twdtd_batch_last_success_timestamp_seconds > 0"
+          for: "15m"
+          labels:
+            severity: "high"
+            system: "twdtd"
+          annotations:
+            summary: "日終批次逾時未成功"
+            description: "{{ $labels.job }} 超過 26 小時沒有成功執行，日終對帳或稽核錨定可能漏跑。"
+            runbook_url: "https://git.bank.internal/twdtd/runbooks/-/blob/main/TwdtdBatchJobMissed.md"
         - alert: "TwdtdCantonNodeDown"
           expr: "up{job=~\"canton-.*\"} == 0"
           for: "2m"

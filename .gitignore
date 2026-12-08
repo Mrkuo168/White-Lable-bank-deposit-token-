@@ -7,3 +7,5 @@ contracts/cache/
 .env
 screenshots/tmp/
 dist/
+var/
+perf/results/

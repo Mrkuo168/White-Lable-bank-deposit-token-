@@ -6,7 +6,8 @@
 2. **雙人控管主控台**：經辦申請鑄造、總行→分行調撥、錢包間轉帳、贖回；即時預檢；覆核主管以第二因子核准；託管錢包同時顯示 Besu 與 Canton 餘額。
 3. **稽核軌跡**：SHA-256 雜湊鏈，含登入、拒絕、檢視、匯出；一鍵驗證；CSV 匯出（Excel 可直接開啟中文）。
 4. **資安監控與防護**：「資安監控」分頁（稽核員、JIT 管理員）彙整網路、工作負載、身分、金鑰、交易行為、帳本、SLO 99.999% 與事件；鑄造／銷毀異常偵測（速率、重複參考、經辦連續申請）；Kill switch 緊急暫停；Prometheus 指標與 Grafana／Falco／Wazuh 設定即程式碼。
-5. **多鏈後端**：Chain Router 依 CSI 的 `chain` 欄位分流到 Besu（EVM）或 Canton（Daml）；同一把銀行金鑰簽 EIP-712；全域不變量「Besu + Canton 流通量 = 存款負債」。
+5. **系統介接與維運**：系統間 API（OAuth 2.0 JWT + mTLS 憑證綁定）、稽核軌跡記錄變更前／變更後、批次作業（日終對帳、稽核錨定、House Keeping）與壓力測試腳本，見 [銀行技術需求實作](docs/BANK-REQUIREMENTS.md)。
+6. **多鏈後端**：Chain Router 依 CSI 的 `chain` 欄位分流到 Besu（EVM）或 Canton（Daml）；同一把銀行金鑰簽 EIP-712；全域不變量「Besu + Canton 流通量 = 存款負債」。
 
 > 示範用途：銀行、人員、錢包、PAM 群組均為虛構，不連任何真實系統。
 
@@ -89,6 +90,7 @@ CI（`.github/workflows/ci.yml`）另跑 Daml 建置與測試、forge 測試、S
 - [身分與 PAM 串接](docs/PAM-INTEGRATION.md)
 - [資安檢核與弱點掃描](docs/SECURITY-REVIEW.md)
 - [GCP 部署手冊](docs/GCP-DEPLOYMENT.md)
+- [銀行技術需求實作（API 認證、稽核變更前後、批次、House Keeping、掃描關卡、壓測）](docs/BANK-REQUIREMENTS.md)
 - [地端部署手冊（RKE2）](docs/ONPREM-RKE2.md)
 - [資安監控與攻擊防護](docs/SECURITY-MONITORING.md)
 

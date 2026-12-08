@@ -45,6 +45,8 @@ export const RULE_GROUPS = [
       alert("TwdtdMintVelocityHigh", "twdtd_velocity_twd > ignoring(kind) group_left 0.8 * twdtd_velocity_limit_twd", "", "high", "鑄造／銷毀速率接近上限", "{{ $labels.kind }} 滾動總額已達上限 80% 以上，確認是否為異常大量鑄造。", { use_case: "UC-06" }),
       alert("TwdtdAnomalyDetected", 'increase(twdtd_audit_events_total{action="ANOMALY_DETECTED"}[10m]) > 0', "", "high", "鑄造／銷毀異常規則觸發", "速率、重複參考或經辦連續申請規則被觸發，申請已拒絕；檢查是否為帳號遭盜用。", { use_case: "UC-06" }),
       alert("TwdtdChainDown", "twdtd_chain_up == 0", "2m", "critical", "帳本節點不健康", "{{ $labels.chain }} adapter 回報異常。"),
+      alert("TwdtdBatchJobFailed", "twdtd_batch_last_status == 0", "", "high", "批次作業失敗", "{{ $labels.job }} 最近一次執行失敗（已重試）。查看 /api/batch 執行紀錄與稽核 BATCH_RUN，修正後於主控台或排程系統重跑（作業具冪等性）。"),
+      alert("TwdtdBatchJobMissed", '(time() - twdtd_batch_last_success_timestamp_seconds{job=~"eod-reconcile|audit-anchor"}) > 26 * 3600 and twdtd_batch_last_success_timestamp_seconds > 0', "15m", "high", "日終批次逾時未成功", "{{ $labels.job }} 超過 26 小時沒有成功執行，日終對帳或稽核錨定可能漏跑。"),
       alert("TwdtdCantonNodeDown", 'up{job=~"canton-.*"} == 0', "2m", "critical", "Canton 節點無法抓取指標", "{{ $labels.job }} {{ $labels.instance }} 失聯。"),
     ],
   },
@@ -155,6 +157,10 @@ stat("30 天可用性（SLO 99.999%）", "1 - twdtd:sli_error:ratio_avg30d", { u
 stat("錯誤預算剩餘", `clamp_min(1 - twdtd:sli_error:ratio_avg30d / ${SLO_ERROR_BUDGET}, 0)`, { unit: "percentunit", steps: [["red", null], ["orange", 0.25], ["green", 0.5]] });
 panels.push({ id: nextId++, type: "alertlist", title: "觸發中告警", gridPos: place(4, 4), options: { alertListOptions: { showOptions: "current" }, maxItems: 10, sortOrder: 3, stateFilter: { firing: true, pending: true }, alertInstanceLabelFilter: '{system="twdtd"}' } });
 flush();
+
+row("批次作業｜日終對帳・稽核錨定・House Keeping");
+stat("批次最近一次狀態", "min(twdtd_batch_last_status)", { w: 8, mappings: OK_MAP, steps: [["red", null], ["green", 1]] });
+ts("各作業距上次成功（小時）", [["(time() - twdtd_batch_last_success_timestamp_seconds) / 3600", "{{job}}"]], { w: 16 });
 
 row("身分與存取｜登入失敗・PAM・JIT・職能分離（UC-04）");
 ts("登入失敗（第一因子／OTP）", [['sum by (action) (increase(twdtd_audit_events_total{action=~"LOGIN_FIRST_FACTOR|LOGIN_OTP",result="REFUSED"}[5m]))', "{{action}}"]], { w: 8 });

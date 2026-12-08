@@ -15,7 +15,8 @@
     "start:dev": "tsx src/server.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "screenshots": "node scripts/screenshots.mjs"
+    "screenshots": "node scripts/screenshots.mjs",
+    "perf": "node perf/loadtest.mjs"
   },
   "dependencies": {
     "ethers": "^6.17.0"

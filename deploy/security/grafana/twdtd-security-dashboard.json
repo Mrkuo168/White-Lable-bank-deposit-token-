@@ -434,7 +434,7 @@
     {
       "id": 8,
       "type": "row",
-      "title": "身分與存取｜登入失敗・PAM・JIT・職能分離（UC-04）",
+      "title": "批次作業｜日終對帳・稽核錨定・House Keeping",
       "collapsed": false,
       "gridPos": {
         "h": 1,
@@ -446,6 +446,142 @@
     },
     {
       "id": 9,
+      "type": "stat",
+      "title": "批次最近一次狀態",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 8,
+        "x": 0,
+        "y": 6
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${prometheus}"
+          },
+          "expr": "min(twdtd_batch_last_status)",
+          "legendFormat": "",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "異常",
+                  "color": "red"
+                },
+                "1": {
+                  "text": "正常",
+                  "color": "green"
+                }
+              }
+            }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value_and_name"
+      }
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "各作業距上次成功（小時）",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 16,
+        "x": 8,
+        "y": 6
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${prometheus}"
+          },
+          "expr": "(time() - twdtd_batch_last_success_timestamp_seconds) / 3600",
+          "legendFormat": "{{job}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 8,
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 11,
+      "type": "row",
+      "title": "身分與存取｜登入失敗・PAM・JIT・職能分離（UC-04）",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 6
+      },
+      "panels": []
+    },
+    {
+      "id": 12,
       "type": "timeseries",
       "title": "登入失敗（第一因子／OTP）",
       "description": "",
@@ -457,7 +593,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 6
+        "y": 15
       },
       "targets": [
         {
@@ -495,7 +631,7 @@
       }
     },
     {
-      "id": 10,
+      "id": 13,
       "type": "timeseries",
       "title": "PAM 拒絕與越權",
       "description": "",
@@ -507,7 +643,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 6
+        "y": 15
       },
       "targets": [
         {
@@ -563,7 +699,7 @@
       }
     },
     {
-      "id": 11,
+      "id": 14,
       "type": "timeseries",
       "title": "線上工作階段",
       "description": "",
@@ -575,7 +711,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 6
+        "y": 15
       },
       "targets": [
         {
@@ -622,7 +758,7 @@
       }
     },
     {
-      "id": 12,
+      "id": 15,
       "type": "logs",
       "title": "職能分離與 PAM 拒絕明細",
       "datasource": {
@@ -633,7 +769,7 @@
         "h": 7,
         "w": 24,
         "x": 0,
-        "y": 14
+        "y": 23
       },
       "targets": [
         {
@@ -653,7 +789,7 @@
       }
     },
     {
-      "id": 13,
+      "id": 16,
       "type": "row",
       "title": "金鑰與簽章｜HSM（PKCS#11 Signer）（UC-01、UC-03）",
       "collapsed": false,
@@ -661,12 +797,12 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 21
+        "y": 30
       },
       "panels": []
     },
     {
-      "id": 14,
+      "id": 17,
       "type": "timeseries",
       "title": "簽章次數",
       "description": "",
@@ -678,7 +814,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 22
+        "y": 31
       },
       "targets": [
         {
@@ -716,7 +852,7 @@
       }
     },
     {
-      "id": 15,
+      "id": 18,
       "type": "timeseries",
       "title": "簽章延遲 p99",
       "description": "",
@@ -728,7 +864,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 22
+        "y": 31
       },
       "targets": [
         {
@@ -766,7 +902,7 @@
       }
     },
     {
-      "id": 16,
+      "id": 19,
       "type": "stat",
       "title": "管理金鑰使用（30 天）",
       "description": "",
@@ -778,7 +914,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 22
+        "y": 31
       },
       "targets": [
         {
@@ -825,7 +961,7 @@
       }
     },
     {
-      "id": 17,
+      "id": 20,
       "type": "row",
       "title": "網路與邊界｜WAF・DDoS・Ingress・東西向（Z0–Z6）",
       "collapsed": false,
@@ -833,12 +969,12 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 30
+        "y": 39
       },
       "panels": []
     },
     {
-      "id": 18,
+      "id": 21,
       "type": "timeseries",
       "title": "Ingress 請求量（Traefik）",
       "description": "",
@@ -850,7 +986,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 31
+        "y": 40
       },
       "targets": [
         {
@@ -888,7 +1024,7 @@
       }
     },
     {
-      "id": 19,
+      "id": 22,
       "type": "timeseries",
       "title": "WAF 攔截（依規則，來自 WAF 日誌）",
       "description": "",
@@ -900,7 +1036,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 31
+        "y": 40
       },
       "targets": [
         {
@@ -938,7 +1074,7 @@
       }
     },
     {
-      "id": 20,
+      "id": 23,
       "type": "timeseries",
       "title": "存取拒絕與速率限制",
       "description": "",
@@ -950,7 +1086,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 39
+        "y": 48
       },
       "targets": [
         {
@@ -997,7 +1133,7 @@
       }
     },
     {
-      "id": 21,
+      "id": 24,
       "type": "timeseries",
       "title": "東西向 NetworkPolicy 拒絕（Calico）",
       "description": "",
@@ -1009,7 +1145,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 39
+        "y": 48
       },
       "targets": [
         {
@@ -1047,7 +1183,7 @@
       }
     },
     {
-      "id": 22,
+      "id": 25,
       "type": "row",
       "title": "工作負載｜節點・Pod・Falco・弱點・憑證（UC-05、UC-07）",
       "collapsed": false,
@@ -1055,12 +1191,12 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 47
+        "y": 56
       },
       "panels": []
     },
     {
-      "id": 23,
+      "id": 26,
       "type": "stat",
       "title": "NotReady 節點",
       "description": "",
@@ -1072,7 +1208,7 @@
         "h": 4,
         "w": 4,
         "x": 0,
-        "y": 48
+        "y": 57
       },
       "targets": [
         {
@@ -1119,7 +1255,7 @@
       }
     },
     {
-      "id": 24,
+      "id": 27,
       "type": "stat",
       "title": "CrashLoop Pod",
       "description": "",
@@ -1131,7 +1267,7 @@
         "h": 4,
         "w": 4,
         "x": 4,
-        "y": 48
+        "y": 57
       },
       "targets": [
         {
@@ -1178,7 +1314,7 @@
       }
     },
     {
-      "id": 25,
+      "id": 28,
       "type": "stat",
       "title": "Critical 弱點（Trivy）",
       "description": "",
@@ -1190,7 +1326,7 @@
         "h": 4,
         "w": 4,
         "x": 8,
-        "y": 48
+        "y": 57
       },
       "targets": [
         {
@@ -1237,7 +1373,7 @@
       }
     },
     {
-      "id": 26,
+      "id": 29,
       "type": "stat",
       "title": "High 弱點（Trivy）",
       "description": "",
@@ -1249,7 +1385,7 @@
         "h": 4,
         "w": 4,
         "x": 12,
-        "y": 48
+        "y": 57
       },
       "targets": [
         {
@@ -1296,7 +1432,7 @@
       }
     },
     {
-      "id": 27,
+      "id": 30,
       "type": "stat",
       "title": "最近到期憑證（天）",
       "description": "",
@@ -1308,7 +1444,7 @@
         "h": 4,
         "w": 4,
         "x": 16,
-        "y": 48
+        "y": 57
       },
       "targets": [
         {
@@ -1359,7 +1495,7 @@
       }
     },
     {
-      "id": 28,
+      "id": 31,
       "type": "stat",
       "title": "Falco 告警（1h）",
       "description": "",
@@ -1371,7 +1507,7 @@
         "h": 4,
         "w": 4,
         "x": 20,
-        "y": 48
+        "y": 57
       },
       "targets": [
         {
@@ -1422,7 +1558,7 @@
       }
     },
     {
-      "id": 29,
+      "id": 32,
       "type": "table",
       "title": "憑證到期清單",
       "description": "",
@@ -1434,7 +1570,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 52
+        "y": 61
       },
       "targets": [
         {
@@ -1463,7 +1599,7 @@
       ]
     },
     {
-      "id": 30,
+      "id": 33,
       "type": "logs",
       "title": "Falco 執行期事件",
       "datasource": {
@@ -1474,7 +1610,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 52
+        "y": 61
       },
       "targets": [
         {
@@ -1494,7 +1630,7 @@
       }
     },
     {
-      "id": 31,
+      "id": 34,
       "type": "row",
       "title": "交易行為｜鑄造／銷毀速率・異常規則・申請狀態（UC-06）",
       "collapsed": false,
@@ -1502,12 +1638,12 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 60
+        "y": 69
       },
       "panels": []
     },
     {
-      "id": 32,
+      "id": 35,
       "type": "timeseries",
       "title": "鑄造／銷毀速率 vs 上限",
       "description": "",
@@ -1519,7 +1655,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 61
+        "y": 70
       },
       "targets": [
         {
@@ -1566,7 +1702,7 @@
       }
     },
     {
-      "id": 33,
+      "id": 36,
       "type": "timeseries",
       "title": "異常規則觸發",
       "description": "",
@@ -1578,7 +1714,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 61
+        "y": 70
       },
       "targets": [
         {
@@ -1625,7 +1761,7 @@
       }
     },
     {
-      "id": 34,
+      "id": 37,
       "type": "timeseries",
       "title": "申請狀態",
       "description": "",
@@ -1637,7 +1773,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 61
+        "y": 70
       },
       "targets": [
         {
@@ -1675,7 +1811,7 @@
       }
     },
     {
-      "id": 35,
+      "id": 38,
       "type": "row",
       "title": "帳本與資料｜不變量・Canton 節點・稽核雜湊鏈（UC-02）",
       "collapsed": false,
@@ -1683,12 +1819,12 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 69
+        "y": 78
       },
       "panels": []
     },
     {
-      "id": 36,
+      "id": 39,
       "type": "timeseries",
       "title": "各鏈流通量 vs 存款負債",
       "description": "",
@@ -1700,7 +1836,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 70
+        "y": 79
       },
       "targets": [
         {
@@ -1747,7 +1883,7 @@
       }
     },
     {
-      "id": 37,
+      "id": 40,
       "type": "timeseries",
       "title": "不變量差額（必須為 0）",
       "description": "",
@@ -1759,7 +1895,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 70
+        "y": 79
       },
       "targets": [
         {
@@ -1797,7 +1933,7 @@
       }
     },
     {
-      "id": 38,
+      "id": 41,
       "type": "timeseries",
       "title": "帳本節點",
       "description": "",
@@ -1809,7 +1945,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 70
+        "y": 79
       },
       "targets": [
         {
@@ -1856,7 +1992,7 @@
       }
     },
     {
-      "id": 39,
+      "id": 42,
       "type": "stat",
       "title": "稽核雜湊鏈",
       "description": "",
@@ -1868,7 +2004,7 @@
         "h": 4,
         "w": 8,
         "x": 0,
-        "y": 78
+        "y": 87
       },
       "targets": [
         {
@@ -1929,7 +2065,7 @@
       }
     },
     {
-      "id": 40,
+      "id": 43,
       "type": "stat",
       "title": "稽核筆數",
       "description": "",
@@ -1941,7 +2077,7 @@
         "h": 4,
         "w": 8,
         "x": 8,
-        "y": 78
+        "y": 87
       },
       "targets": [
         {
@@ -1984,7 +2120,7 @@
       }
     },
     {
-      "id": 41,
+      "id": 44,
       "type": "row",
       "title": "事件處理｜稽核告警與 Kill switch（Loki）",
       "collapsed": false,
@@ -1992,12 +2128,12 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 82
+        "y": 91
       },
       "panels": []
     },
     {
-      "id": 42,
+      "id": 45,
       "type": "logs",
       "title": "ALERT／REFUSED 稽核事件",
       "datasource": {
@@ -2008,7 +2144,7 @@
         "h": 9,
         "w": 24,
         "x": 0,
-        "y": 83
+        "y": 92
       },
       "targets": [
         {

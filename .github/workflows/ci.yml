@@ -23,8 +23,28 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
-      - name: Dependency vulnerabilities (fail on high)
-        run: npm audit --audit-level=high
+      # Bank gate (R-31): no medium-or-higher findings before release.
+      - name: Dependency vulnerabilities (fail on moderate or higher)
+        run: npm audit --audit-level=moderate
+
+  perf-smoke:
+    name: Load test smoke (R-32)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Start the console (load-test settings, demo data)
+        run: |
+          AUDIT_STDOUT=false WRITE_RATE_PER_MIN=1000000 ANOMALY_MAKER_BURST_MAX=1000000 ANOMALY_DUPLICATE_WINDOW_MIN=1 \
+          ARCHIVE_DIR=$RUNNER_TEMP/archive PORT=8080 OTP_SEED=ci-perf-seed-0123456789abcdef node dist/server.js &
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8080/api/health && break; sleep 1; done
+      - name: 20 virtual users for 20 s (fail on >1% errors or p95 > 1 s)
+        run: BASE_URL=http://127.0.0.1:8080 VUS=20 DURATION=20 RAMP=5 MAX_ERROR_RATE=0.01 MAX_P95_MS=1000 node perf/loadtest.mjs
 
   security-monitoring:
     name: Security monitoring as code (rules, dashboard, Falco, Wazuh)
@@ -99,7 +119,8 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Semgrep
-        run: semgrep scan --config p/default --config p/nodejsscan --config p/typescript --config p/secrets --error --metrics=off --exclude node_modules
+        # --error: any finding fails the build (bank gate R-31: no medium or higher).
+        run: semgrep scan --config p/default --config p/nodejsscan --config p/typescript --config p/secrets --config p/owasp-top-ten --config p/jwt --error --metrics=off --exclude node_modules
 
   secrets:
     name: Secret scan (gitleaks)

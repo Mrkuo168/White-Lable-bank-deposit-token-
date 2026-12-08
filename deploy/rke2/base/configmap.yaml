@@ -12,3 +12,10 @@ data:
   BESU_MODE: sim
   CANTON_MODE: sim
   METRICS_PORT: "9464"
+  # Batch jobs (R-26): in-process scheduler; set "external" when Control-M or a
+  # CronJob calls POST /api/v1/batch/{job}/run instead.
+  BATCH_SCHEDULER: internal
+  BUSINESS_TZ: Asia/Taipei
+  # House keeping (R-27): write-once archive volume, terminal requests online 13 months.
+  ARCHIVE_DIR: /var/lib/twdtd/archive
+  HK_ONLINE_DAYS: "395"

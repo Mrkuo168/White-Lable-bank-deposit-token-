@@ -116,6 +116,8 @@ interface Actor {
 
 const ANOMALY_LABEL: Record<string, string> = { velocity: "速率超限", duplicate: "重複參考", burst: "經辦連續申請" };
 
+const TERMINAL: ReadonlySet<RequestStatus> = new Set(["SETTLED", "FAILED", "REJECTED", "CANCELLED"]);
+
 const SYSTEM: Actor = { empId: "SYSTEM", name: "系統", role: "system" };
 
 export interface Reconciliation {
@@ -150,7 +152,7 @@ export class OperationsService {
     private readonly signer: InstructionSigner,
     private readonly core: CoreBanking,
     private readonly audit: AuditLog,
-    readonly limits: Limits = DEFAULT_LIMITS,
+    readonly limits: Limits = structuredClone(DEFAULT_LIMITS),
     private readonly clock: () => Date = () => new Date()
   ) {}
 
@@ -300,6 +302,8 @@ export class OperationsService {
       this.audit.append({
         actor: s.empId, actorName: s.name, role: s.role, action: `REQUEST_${r.type}`, result: "SUCCESS", target: r.id,
         amount: r.amount, chain: r.chain, detail: `${REQUEST_LABEL[r.type]} ${this.routeText(r)}${r.memo ? "；" + r.memo : ""}`, ip: s.ip,
+        before: null,
+        after: { status: r.status, type: r.type, chain: r.chain, fromWallet: r.fromWallet ?? null, toWallet: r.toWallet ?? null, amount: r.amount, memo: r.memo, makerEmp: r.makerEmp },
       });
       return r;
     });
@@ -312,8 +316,8 @@ export class OperationsService {
   private cancelNow(s: Actor, id: string): OpsRequest {
     const r = this.mustGet(id);
     if (r.makerEmp !== s.empId || r.status !== "PENDING_APPROVAL") throw new HttpError(409, "CANNOT_CANCEL", "僅能撤回本人待覆核的申請");
-    this.setStatus(r, "CANCELLED", `${s.name} 撤回`);
-    this.audit.append({ actor: s.empId, actorName: s.name, role: s.role, action: "REQUEST_CANCEL", result: "INFO", target: r.id, amount: r.amount, chain: r.chain, ip: s.ip });
+    const chg = this.setStatus(r, "CANCELLED", `${s.name} 撤回`);
+    this.audit.append({ actor: s.empId, actorName: s.name, role: s.role, action: "REQUEST_CANCEL", result: "INFO", target: r.id, amount: r.amount, chain: r.chain, ip: s.ip, ...chg });
     return r;
   }
 
@@ -345,7 +349,11 @@ export class OperationsService {
       r.checkerEmp = s.empId;
       r.checkerName = s.name;
       r.decidedAt = this.nowIso();
-      this.audit.append({ ...base, action: "APPROVE", result: "SUCCESS", detail: `核准 ${REQUEST_LABEL[r.type]}（OTP 已驗證）` });
+      this.audit.append({
+        ...base, action: "APPROVE", result: "SUCCESS", detail: `核准 ${REQUEST_LABEL[r.type]}（OTP 已驗證）`,
+        before: { status: r.status, checkerEmp: null, decidedAt: null },
+        after: { status: r.status, checkerEmp: r.checkerEmp, decidedAt: r.decidedAt },
+      });
       await this.settle(r, s);
       return r;
     });
@@ -362,12 +370,8 @@ export class OperationsService {
     if (r.makerEmp === s.empId) throw new HttpError(403, "SOD_SELF_APPROVAL", "職能分離：不可處理本人申請");
     const why = String(reason ?? "").trim().slice(0, 200);
     if (why.length < 2) throw new HttpError(400, "REASON_REQUIRED", "請填寫退回原因");
-    r.checkerEmp = s.empId;
-    r.checkerName = s.name;
-    r.decidedAt = this.nowIso();
-    r.rejectReason = why;
-    this.setStatus(r, "REJECTED", `${s.name} 退回：${why}`);
-    this.audit.append({ actor: s.empId, actorName: s.name, role: s.role, action: "REJECT", result: "REJECTED", target: r.id, amount: r.amount, chain: r.chain, detail: why, ip: s.ip });
+    const chg = this.setStatus(r, "REJECTED", `${s.name} 退回：${why}`, { checkerEmp: s.empId, checkerName: s.name, decidedAt: this.nowIso(), rejectReason: why });
+    this.audit.append({ actor: s.empId, actorName: s.name, role: s.role, action: "REJECT", result: "REJECTED", target: r.id, amount: r.amount, chain: r.chain, detail: why, ip: s.ip, ...chg });
     return r;
   }
 
@@ -390,16 +394,14 @@ export class OperationsService {
         },
         this.signer
       );
-      r.instructionId = signed.csi.instructionId;
-      r.csiExpiry = signed.csi.expiry;
-      r.signer = signed.signer;
-      this.setStatus(r, "FUNDED", r.type === "MINT" ? "核心系統已圈存；CSI 已簽章" : "CSI 已簽章");
-      this.audit.append({ actor: SYSTEM.empId, actorName: SYSTEM.name, role: SYSTEM.role, action: "CSI_SIGNED", result: "SUCCESS", target: r.id, chain: r.chain, amount: r.amount, detail: `instructionId ${signed.csi.instructionId}；signer ${signed.signer}` });
+      const funded = this.setStatus(r, "FUNDED", r.type === "MINT" ? "核心系統已圈存；CSI 已簽章" : "CSI 已簽章", {
+        instructionId: signed.csi.instructionId, csiExpiry: signed.csi.expiry, signer: signed.signer,
+      });
+      this.audit.append({ actor: SYSTEM.empId, actorName: SYSTEM.name, role: SYSTEM.role, action: "CSI_SIGNED", result: "SUCCESS", target: r.id, chain: r.chain, amount: r.amount, detail: `instructionId ${signed.csi.instructionId}；signer ${signed.signer}`, ...funded });
 
       const res = await this.router.submit(signed);
-      r.chainRef = res.chainRef;
-      this.setStatus(r, "SUBMITTED", `已送 ${r.chain}${res.alreadyExecuted ? "（重送，帳本已執行）" : ""}`);
-      this.audit.append({ actor: SYSTEM.empId, actorName: SYSTEM.name, role: SYSTEM.role, action: "CHAIN_SUBMIT", result: "SUCCESS", target: r.id, chain: r.chain, amount: r.amount, chainRef: res.chainRef });
+      const submitted = this.setStatus(r, "SUBMITTED", `已送 ${r.chain}${res.alreadyExecuted ? "（重送，帳本已執行）" : ""}`, { chainRef: res.chainRef });
+      this.audit.append({ actor: SYSTEM.empId, actorName: SYSTEM.name, role: SYSTEM.role, action: "CHAIN_SUBMIT", result: "SUCCESS", target: r.id, chain: r.chain, amount: r.amount, chainRef: res.chainRef, ...submitted });
       await this.confirm(r);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -416,15 +418,15 @@ export class OperationsService {
           executed = undefined;
         }
         if (executed !== false || (r.csiExpiry !== undefined && this.nowSeconds() <= r.csiExpiry)) {
-          this.setStatus(r, "SUBMITTED", "送出結果未確認，保留圈存，待帳本確認：" + r.error);
-          this.audit.append({ actor: SYSTEM.empId, actorName: SYSTEM.name, role: SYSTEM.role, action: "SETTLEMENT", result: "INFO", target: r.id, chain: r.chain, amount: r.amount, detail: "送出結果未確認，保留圈存待確認：" + r.error });
+          const chg = this.setStatus(r, "SUBMITTED", "送出結果未確認，保留圈存，待帳本確認：" + r.error);
+          this.audit.append({ actor: SYSTEM.empId, actorName: SYSTEM.name, role: SYSTEM.role, action: "SETTLEMENT", result: "INFO", target: r.id, chain: r.chain, amount: r.amount, detail: "送出結果未確認，保留圈存待確認：" + r.error, ...chg });
           if (executed) await this.confirm(r);
           return;
         }
       }
       if (r.type === "MINT") this.core.releaseEarmark(r.id);
-      this.setStatus(r, "FAILED", "結算失敗：" + r.error);
-      this.audit.append({ actor: SYSTEM.empId, actorName: SYSTEM.name, role: SYSTEM.role, action: "SETTLEMENT", result: "FAILED", target: r.id, chain: r.chain, amount: r.amount, detail: r.error + (r.type === "MINT" ? "；已解除圈存" : "") });
+      const chg = this.setStatus(r, "FAILED", "結算失敗：" + r.error);
+      this.audit.append({ actor: SYSTEM.empId, actorName: SYSTEM.name, role: SYSTEM.role, action: "SETTLEMENT", result: "FAILED", target: r.id, chain: r.chain, amount: r.amount, detail: r.error + (r.type === "MINT" ? "；已解除圈存" : ""), ...chg });
     }
   }
 
@@ -435,8 +437,8 @@ export class OperationsService {
     if (r.type === "MINT") this.core.confirmEarmark(r.id);
     if (r.type === "REDEEM") this.core.creditRedemption(r.id, r.amount);
     const label = { MINT: "已鑄造", ALLOCATE: "已調撥", TRANSFER: "已轉帳", REDEEM: "已贖回並入帳" }[r.type];
-    this.setStatus(r, "SETTLED", label);
-    this.audit.append({ actor: SYSTEM.empId, actorName: SYSTEM.name, role: SYSTEM.role, action: "SETTLED", result: "SUCCESS", target: r.id, chain: r.chain, amount: r.amount, chainRef: r.chainRef, detail: `${REQUEST_LABEL[r.type]} ${this.routeText(r)} ${label}` });
+    const chg = this.setStatus(r, "SETTLED", label);
+    this.audit.append({ actor: SYSTEM.empId, actorName: SYSTEM.name, role: SYSTEM.role, action: "SETTLED", result: "SUCCESS", target: r.id, chain: r.chain, amount: r.amount, chainRef: r.chainRef, detail: `${REQUEST_LABEL[r.type]} ${this.routeText(r)} ${label}`, ...chg });
     await this.reconcile();
     return true;
   }
@@ -453,8 +455,8 @@ export class OperationsService {
         await this.exclusive(async () => {
           if (r.status !== "SUBMITTED" || (r.instructionId && (await this.router.route(r.chain).adapter.isExecuted(r.instructionId)))) return;
           if (r.type === "MINT") this.core.releaseEarmark(r.id);
-          this.setStatus(r, "FAILED", "CSI 已逾期且帳本未執行" + (r.type === "MINT" ? "；已解除圈存" : ""));
-          this.audit.append({ actor: SYSTEM.empId, actorName: SYSTEM.name, role: SYSTEM.role, action: "SETTLEMENT", result: "FAILED", target: r.id, chain: r.chain, amount: r.amount, detail: "CSI 已逾期且帳本未執行" });
+          const chg = this.setStatus(r, "FAILED", "CSI 已逾期且帳本未執行" + (r.type === "MINT" ? "；已解除圈存" : ""));
+          this.audit.append({ actor: SYSTEM.empId, actorName: SYSTEM.name, role: SYSTEM.role, action: "SETTLEMENT", result: "FAILED", target: r.id, chain: r.chain, amount: r.amount, detail: "CSI 已逾期且帳本未執行", ...chg });
         });
       }
     }
@@ -474,10 +476,11 @@ export class OperationsService {
     const wasOk = this.lastReconciliation?.ok ?? true;
     this.lastReconciliation = rec;
     if (!rec.ok) {
+      const pausedBefore = { intakePaused: this.intakePaused, pauseReason: this.pauseReason ?? null };
       if (!this.intakePaused || this.pause?.manual) this.pause = { manual: false, by: "系統（全域不變量）", at: rec.checkedAt };
       this.intakePaused = true;
       this.pauseReason = `全域不變量不符：流通量 ${totalSupply.toLocaleString()} ≠ 存款負債 ${liability.toLocaleString()}`;
-      if (wasOk) this.audit.append({ actor: SYSTEM.empId, actorName: SYSTEM.name, role: SYSTEM.role, action: "INVARIANT_CHECK", result: "ALERT", detail: this.pauseReason + "；已暫停受理" });
+      if (wasOk) this.audit.append({ actor: SYSTEM.empId, actorName: SYSTEM.name, role: SYSTEM.role, action: "INVARIANT_CHECK", result: "ALERT", detail: this.pauseReason + "；已暫停受理", before: pausedBefore, after: { intakePaused: true, pauseReason: this.pauseReason } });
     }
     return rec;
   }
@@ -515,7 +518,7 @@ export class OperationsService {
     this.intakePaused = true;
     this.pauseReason = `緊急暫停（${s.name}）：${why}`;
     this.pause = { manual: true, by: `${s.name}（${s.empId}）`, at: this.nowIso() };
-    this.audit.append({ actor: s.empId, actorName: s.name, role: s.role, action: "KILL_SWITCH_ON", result: "ALERT", detail: why, ip: s.ip });
+    this.audit.append({ actor: s.empId, actorName: s.name, role: s.role, action: "KILL_SWITCH_ON", result: "ALERT", detail: why, ip: s.ip, before: { intakePaused: false }, after: { intakePaused: true, pauseReason: this.pauseReason } });
   }
 
   /** Resume only after a fresh reconciliation shows the invariant holds. */
@@ -529,10 +532,69 @@ export class OperationsService {
       this.audit.append({ actor: s.empId, actorName: s.name, role: s.role, action: "KILL_SWITCH_OFF", result: "REFUSED", detail: "全域不變量仍不符，不得恢復", ip: s.ip });
       throw new HttpError(409, "INVARIANT_BROKEN", "全域不變量仍不符，不得恢復受理");
     }
+    const before = { intakePaused: true, pauseReason: this.pauseReason ?? null };
     this.intakePaused = false;
     this.pauseReason = undefined;
     this.pause = undefined;
-    this.audit.append({ actor: s.empId, actorName: s.name, role: s.role, action: "KILL_SWITCH_OFF", result: "SUCCESS", detail: why, ip: s.ip });
+    this.audit.append({ actor: s.empId, actorName: s.name, role: s.role, action: "KILL_SWITCH_OFF", result: "SUCCESS", detail: why, ip: s.ip, before, after: { intakePaused: false, pauseReason: null } });
+  }
+
+  // --- parameter maintenance (R-19: master data change with before/after) ------
+
+  /**
+   * Changes the per-request limits and/or the per-chain supply cap. Admin (JIT)
+   * only; every change is written to the audit trail with old and new values.
+   */
+  updateLimits(s: Actor, patch: any, reason: string): Limits {
+    this.requireEnt(s, "SYSTEM_CONFIG");
+    const why = String(reason ?? "").trim().slice(0, 200);
+    if (why.length < 4) throw new HttpError(400, "REASON_REQUIRED", "請填寫變更原因（至少 4 字）");
+    if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw new HttpError(400, "BAD_LIMITS", "limits 須為物件");
+    const next: Limits = { perRequest: { ...this.limits.perRequest }, supplyCapPerChain: this.limits.supplyCapPerChain };
+    const amount = (v: unknown, name: string) => {
+      if (!Number.isSafeInteger(v) || (v as number) <= 0) throw new HttpError(400, "BAD_LIMITS", `${name} 須為正整數`);
+      return v as number;
+    };
+    if (patch.supplyCapPerChain !== undefined) next.supplyCapPerChain = amount(patch.supplyCapPerChain, "supplyCapPerChain");
+    if (patch.perRequest !== undefined) {
+      if (!patch.perRequest || typeof patch.perRequest !== "object") throw new HttpError(400, "BAD_LIMITS", "perRequest 須為物件");
+      for (const [k, v] of Object.entries(patch.perRequest)) {
+        if (!Object.prototype.hasOwnProperty.call(next.perRequest, k)) throw new HttpError(400, "BAD_LIMITS", `未知的作業類型 ${k}`);
+        next.perRequest[k as RequestType] = amount(v, `perRequest.${k}`);
+      }
+    }
+    for (const [k, v] of Object.entries(next.perRequest)) {
+      if (v > next.supplyCapPerChain) throw new HttpError(400, "BAD_LIMITS", `${k} 單筆上限不得高於單鏈發行上限`);
+    }
+    const before = JSON.parse(JSON.stringify(this.limits));
+    if (JSON.stringify(before) === JSON.stringify(next)) throw new HttpError(409, "NO_CHANGE", "內容未變更");
+    this.limits.perRequest = next.perRequest;
+    this.limits.supplyCapPerChain = next.supplyCapPerChain;
+    this.audit.append({ actor: s.empId, actorName: s.name, role: s.role, action: "CONFIG_LIMITS", result: "SUCCESS", target: "limits", detail: why, ip: s.ip, before, after: JSON.parse(JSON.stringify(this.limits)) });
+    return this.limits;
+  }
+
+  // --- house keeping (R-27) -----------------------------------------------------
+
+  /** Terminal requests whose last status change is older than the cutoff. */
+  terminalBefore(cutoffIso: string): OpsRequest[] {
+    return [...this.requests.values()].filter((r) => TERMINAL.has(r.status) && (r.history.at(-1)?.ts ?? r.createdAt) < cutoffIso);
+  }
+
+  /** Drops archived requests from the online store (only if still terminal). */
+  forgetArchived(ids: string[], file: string): Promise<number> {
+    return this.exclusive(async () => {
+      let n = 0;
+      for (const id of ids) {
+        const r = this.requests.get(id);
+        if (r && TERMINAL.has(r.status)) {
+          this.requests.delete(id);
+          n++;
+        }
+      }
+      this.audit.append({ actor: SYSTEM.empId, actorName: SYSTEM.name, role: SYSTEM.role, action: "HOUSEKEEPING", result: "SUCCESS", target: file, detail: `線上資料移轉至封存 ${n} 筆`, before: { onlineRequests: this.requests.size + n }, after: { onlineRequests: this.requests.size, archivedTo: file } });
+      return n;
+    });
   }
 
   // --- reads ------------------------------------------------------------------
@@ -570,9 +632,17 @@ export class OperationsService {
     return n(r.toWallet ?? r.fromWallet);
   }
 
-  private setStatus(r: OpsRequest, status: RequestStatus, note?: string) {
+  /** Changes status and returns the before/after pair for the audit entry (R-19). */
+  private setStatus(r: OpsRequest, status: RequestStatus, note?: string, extra: Partial<OpsRequest> = {}): { before: object; after: object } {
+    const keys = Object.keys(extra) as Array<keyof OpsRequest>;
+    const before: Record<string, unknown> = { status: r.status };
+    for (const k of keys) before[k] = r[k] ?? null;
+    Object.assign(r, extra);
     r.status = status;
     r.history.push({ ts: this.nowIso(), status, note });
+    const after: Record<string, unknown> = { status };
+    for (const k of keys) after[k] = r[k] ?? null;
+    return { before, after };
   }
 
   /** Demo seeding runs the real path with a system maker/checker pair. */
