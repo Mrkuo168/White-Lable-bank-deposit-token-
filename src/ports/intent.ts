@@ -80,14 +80,30 @@ export function uuidv7(now: number = Date.now()): string {
 
 // --- decimal helpers (no floating point at the port boundary) ---------------
 
-const DEC = /^-?\d+(\.\d+)?$/;
+/** Plain character scan (no regex on caller-supplied input). */
+function isDecimal(s: string): boolean {
+  if (typeof s !== "string" || s.length === 0 || s.length > 80) return false;
+  let i = s[0] === "-" ? 1 : 0;
+  let digits = 0;
+  let dot = false;
+  let fracDigits = 0;
+  for (; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c >= 48 && c <= 57) {
+      if (dot) fracDigits++;
+      else digits++;
+    } else if (c === 46 && !dot && digits > 0) dot = true;
+    else return false;
+  }
+  return digits > 0 && (!dot || fracDigits > 0);
+}
 
 /** Decimal string → integer minor units at `scale`. Rejects excess precision. */
 export function toMinor(amount: string, scale: number): bigint {
-  if (!DEC.test(amount)) throw new Error(`not a decimal: ${amount}`);
+  if (!isDecimal(amount)) throw new Error(`not a decimal: ${amount}`);
   const neg = amount.startsWith("-");
   const [i, f = ""] = (neg ? amount.slice(1) : amount).split(".");
-  if (f.length > scale && /[1-9]/.test(f.slice(scale))) throw new Error(`too many decimals for scale ${scale}: ${amount}`);
+  if (f.length > scale && [...f.slice(scale)].some((ch) => ch !== "0")) throw new Error(`too many decimals for scale ${scale}: ${amount}`);
   const v = BigInt(i + f.slice(0, scale).padEnd(scale, "0"));
   return neg ? -v : v;
 }

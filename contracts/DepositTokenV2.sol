@@ -190,7 +190,7 @@ contract DepositTokenV2 {
             holder != admin && holder != minter && holder != burner && holder != freezer && holder != pauser,
             "ROLES_NOT_SEPARATED"
         );
-        address old;
+        address old = address(0);
         if (role == "MINTER") {
             old = minter;
             minter = holder;

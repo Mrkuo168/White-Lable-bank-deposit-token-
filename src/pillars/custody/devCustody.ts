@@ -1,4 +1,4 @@
-import { createPublicKey, generateKeyPairSync, KeyObject, randomUUID, sign as edSign, verify } from "node:crypto";
+import { createPublicKey, generateKeyPairSync, KeyObject, randomUUID, sign as edSign, timingSafeEqual, verify } from "node:crypto";
 import { intentHash, LedgerIntent, toMinor } from "../../ports/intent.js";
 import type { LedgerFamily } from "../../ports/ledger.js";
 import {
@@ -165,7 +165,7 @@ export class DevCustody implements CustodyPort {
       const dev = this.devices.get(a.deviceKeyId);
       if (!dev) refuse(1, "UNKNOWN_DEVICE", `unknown approver device ${a.deviceKeyId}`);
       if (dev!.approverId !== a.approverId || dev!.role !== a.role) refuse(1, "DEVICE_MISMATCH", `device ${a.deviceKeyId} is not ${a.approverId}/${a.role}`);
-      if (a.intentHash !== hash) refuse(1, "WRONG_INTENT", `approval by ${a.approverId} is for another intent`);
+      if (!sameHex(a.intentHash, hash)) refuse(1, "WRONG_INTENT", `approval by ${a.approverId} is for another intent`);
       if (!verify(null, Buffer.from(hash, "hex"), dev!.publicKey, Buffer.from(a.signature, "base64"))) refuse(1, "BAD_APPROVAL_SIG", `approval signature of ${a.approverId} does not verify`);
       if (now.getTime() - Date.parse(a.signedAt) > this.approvalMaxAgeMs) refuse(1, "STALE_APPROVAL", `approval by ${a.approverId} is too old`);
       if (!seen.has(a.role)) seen.set(a.role, a.approverId);
@@ -237,4 +237,11 @@ function total(intent: LedgerIntent): number {
   let t = 0n;
   for (const l of intent.legs) t += toMinor(l.amount, l.scale) / 10n ** BigInt(l.scale);
   return Number(t);
+}
+
+/** Constant-time comparison of two hex digests. */
+function sameHex(a: string, b: string): boolean {
+  const x = Buffer.from(String(a), "hex");
+  const y = Buffer.from(b, "hex");
+  return x.length === y.length && x.length > 0 && timingSafeEqual(x, y);
 }
