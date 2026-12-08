@@ -66,7 +66,7 @@ D-4：新路徑沒有 EIP-712 驗章與 relayer。舊的 `Token.sol`＋`Settleme
 |---|---|---|---|
 | R1 介面先行 | LedgerPort、CustodyPort、CSI v2（TypeScript＋protobuf）；依賴規則 CI | 全部，另加 ContractSpec、CoreBankingPort、CompliancePort 與契約測試 | — |
 | R2 L1 收斂 | ChainAdapter 與 ProgrammableLedger 合併；Sim／Canton／EVM 實作 prepare/submit/track；FinalityEvent | ProgrammableLedger 併入 LedgerPort；Sim 與 Canton（D-3）實作；Adapter 認證測試集 v1 | EVM adapter（對接 `DepositTokenV2`）；舊 ChainAdapter 與主流程移除 |
-| R3 金鑰支柱 | Custody Gateway＋閘門 1–3；DevCustody → SoftHSM → 實體 HSM；MPC 選型 | DevCustody 三道閘門、金鑰分級 T0～T3、Sim 解碼器 | Canton 雜湊重算解碼器、EVM 解碼器、SoftHSM／HSM、MPC |
+| R3 金鑰支柱 | Custody Gateway＋閘門 1–3；DevCustody → SoftHSM → 實體 HSM；MPC 選型 | DevCustody 三道閘門、金鑰分級 T0～T3、Sim 解碼器；ProviderCustody：Dfns（HSM／MPC）＋Utila（MPC）、EVM 解碼器、簽後驗證（docs/CUSTODY-PROVIDERS.md） | Canton 雜湊重算解碼器、供應商沙箱驗證、SoftHSM 測試環境 |
 | R4 L3 協調器 | 意圖協調器、Outbox、PostgreSQL、規則包版本化＋decisionHash | 協調器、規則包＋決策雜湊、17 案例改走 Port 並全數通過 | Outbox、PostgreSQL、舊主流程改走協調器 |
 | R5 L4 核准 | FIDO2 核准簽 intentHash；授權樹 N-of-M | 示範用裝置金鑰對 intentHash 簽章（`DemoApprovals`） | 真正的 WebAuthn、企業授權樹 |
 | R6 Solana 試點 | Solana Adapter（devnet） | — | 全部 |
