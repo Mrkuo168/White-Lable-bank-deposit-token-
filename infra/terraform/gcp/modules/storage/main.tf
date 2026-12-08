@@ -82,7 +82,7 @@ resource "google_storage_bucket" "archive" {
   }
 }
 
-resource "google_storage_bucket" "access_logs" {
+resource "google_storage_bucket" "access_logs" { # nosemgrep: terraform.gcp.security.gcp-cloud-storage-logging.gcp-cloud-storage-logging
   # checkov:skip=CKV_GCP_62:This is the access-log sink itself; logging it to itself would loop.
   project                     = var.project_id
   name                        = "${var.project_id}-${var.name}-access-logs"

@@ -119,9 +119,10 @@ export function eventFor(e: AuditEntry): WebhookEventType | undefined {
   }
 }
 
-function secretBytes(secret: string): Buffer {
-  if (!secret.startsWith("whsec_")) throw new Error("webhook secret must start with whsec_");
-  const b = Buffer.from(secret.slice(6), "base64");
+function secretBytes(encoded: string): Buffer {
+  const prefix = "whsec_";
+  if (!encoded.startsWith(prefix)) throw new Error("webhook secret must start with whsec_");
+  const b = Buffer.from(encoded.slice(prefix.length), "base64");
   if (b.length < 24) throw new Error("webhook secret must hold at least 24 random bytes");
   return b;
 }

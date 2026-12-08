@@ -188,6 +188,9 @@ jobs:
           severity: CRITICAL,HIGH
           ignore-unfixed: true
           exit-code: "1"
+      - name: Report folder
+        if: always()
+        run: mkdir -p reports
       - name: Full Trivy report (all severities, JSON)
         if: always()
         uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0
