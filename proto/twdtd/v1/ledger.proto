@@ -1,0 +1,61 @@
+// LedgerPort — L1 基礎設施 (SA/SD v4 slide 11). L1 never holds a private key.
+syntax = "proto3";
+package twdtd.v1;
+import "twdtd/v1/intent.proto";
+
+message KeyBinding { string key_ref = 1; string public_key = 2; string algo = 3; }
+message AssetSpec {
+  string asset = 1; string spec_id = 2; string version = 3; uint32 scale = 4; bool allowlisted = 5;
+  map<string, KeyBinding> roles = 6; // MINTER BURNER FREEZER PAUSER UPGRADER
+  string supply_cap = 7; map<string, string> metadata = 8;
+}
+message AccountSpec { string party = 1; KeyBinding controller = 2; bool system = 3; }
+message OpenAccountRequest { AccountSpec spec = 1; string asset = 2; }
+message NativeRef { string id = 1; string ledger_id = 2; string native_id = 3; }
+message LedgerDescriptor {
+  string ledger_id = 1; string family = 2; string network = 3; repeated string capabilities = 4;
+  string finality_model = 5; uint32 typical_sec = 6; repeated string sign_algos = 7;
+}
+message UnsignedPayload {
+  string payload_id = 1; string intent_id = 2; string ledger_id = 3; string family = 4;
+  bytes chain_payload = 5; repeated string digests = 6; string algo = 7; repeated string signer_key_refs = 8;
+  string not_before = 9; string expires_at = 10; LedgerIntent decoded_intent = 11;
+}
+message Signature { string key_ref = 1; string algo = 2; bytes signature = 3; }
+message SubmitRequest { UnsignedPayload payload = 1; repeated Signature signatures = 2; }
+message SubmitReceipt { string intent_id = 1; string ledger_ref = 2; bool duplicate = 3; }
+message TrackRequest { string intent_id = 1; }
+message FinalityEvent {
+  string intent_id = 1;
+  string state = 2;  // SUBMITTED INCLUDED FINAL REJECTED EXPIRED
+  string ledger_ref = 3;
+  string reason = 4; // normalised RejectReason (P8)
+  string detail = 5; string at = 6;
+}
+message BalanceRequest { string party = 1; string asset = 2; }
+message SupplyRequest { string asset = 1; }
+message Amount { string value = 1; }
+message IsExecutedRequest { string intent_id = 1; }
+message IsExecutedResponse { bool executed = 1; }
+message EventsRequest { string cursor = 1; }
+message LedgerMove { string asset = 1; string from = 2; string to = 3; string amount = 4; }
+message LedgerEvent {
+  string cursor = 1; string ledger_ref = 2; string intent_id = 3; IntentType type = 4;
+  repeated LedgerMove moves = 5; ContractCall contract = 6; string memo = 7; string at = 8;
+}
+message Empty {}
+message AdapterHealth { bool ok = 1; string height = 2; string detail = 3; }
+
+service LedgerPort {
+  rpc Describe(Empty) returns (LedgerDescriptor);
+  rpc BindAsset(AssetSpec) returns (NativeRef);
+  rpc OpenAccount(OpenAccountRequest) returns (NativeRef);
+  rpc Prepare(LedgerIntent) returns (UnsignedPayload);
+  rpc Submit(SubmitRequest) returns (SubmitReceipt);
+  rpc Track(TrackRequest) returns (stream FinalityEvent);
+  rpc BalanceOf(BalanceRequest) returns (Amount);
+  rpc SupplyOf(SupplyRequest) returns (Amount);
+  rpc IsExecuted(IsExecutedRequest) returns (IsExecutedResponse);
+  rpc Events(EventsRequest) returns (stream LedgerEvent);
+  rpc Health(Empty) returns (AdapterHealth);
+}

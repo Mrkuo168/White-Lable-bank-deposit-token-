@@ -66,6 +66,7 @@ const S = {
   session: null,
   login: { step: "id", method: "ad" },
   tab: "overview",
+  scn: { sel: "01", run: null, data: null },
   overview: null,
   requests: [],
   form: { type: "MINT", chain: "CANTON", fromWallet: "", toWallet: "HQ", amount: "", memo: "" },
@@ -302,6 +303,7 @@ function tabs() {
   if (e.includes("APPROVE")) t.push(["approvals", "待覆核"]);
   if (e.includes("AUDIT_READ")) t.push(["audit", "稽核軌跡"]);
   if (e.includes("SECURITY_VIEW")) t.push(["security", "資安監控"]);
+  if (e.includes("SCENARIO_VIEW")) t.push(["scenarios", "應用案例"]);
   if (e.includes("SYSTEM_VIEW")) t.push(["system", "系統設定"]);
   return t;
 }
@@ -326,6 +328,7 @@ function viewShell() {
     case "audit": body = viewAudit(); break;
     case "system": body = viewSystem(); break;
     case "security": body = viewSecurity(); break;
+    case "scenarios": body = viewScenarios(); break;
   }
   return h`
   <header class="top">
@@ -865,6 +868,39 @@ function viewDrawer() {
 }
 
 // --------------------------------------------------------------------------
+// client application scenarios (programmable deposit tokens, simulated ledger)
+function viewScenarios() {
+  const d = S.scn.data;
+  if (!d) return h`<p class="muted">載入中…</p>`;
+  const sel = d.scenarios.find((x) => x.id === S.scn.sel) || d.scenarios[0];
+  const canRun = S.session.entitlements.includes("SCENARIO_RUN");
+  const run = S.scn.run && S.scn.run.scenario === sel.id ? S.scn.run : null;
+  const group = (seg) => d.scenarios.filter((x) => x.segment === seg);
+  return h`
+  <div class="grid2">
+    <div class="card"><h3>17 個應用案例</h3>
+      <p class="small muted">帳本：${d.ledger === "sim" ? `模擬 Adapter（LedgerPort，${d.ledgerId}）` : d.ledger}；合規規則包：${d.risk}；每筆移轉＝意圖 → 合規 → prepare → 金鑰三道閘門 → submit</p>
+      ${["零售", "批發"].map((seg) => h`<h4 class="mt">${seg}</h4><table class="mini"><tbody>${group(seg).map((x) => h`<tr class="click ${x.id === sel.id ? "on" : ""}" data-act="scn-sel" data-v="${x.id}" tabindex="0"><td class="mono">${x.id}</td><td>${x.title}</td></tr>`)}</tbody></table>`)}
+    </div>
+    <div class="card"><h3>${sel.id}　${sel.title}</h3>
+      <p>${sel.summary}</p>
+      <p class="small muted">合約：${sel.contracts.join("、")}；對應 PoC 第 ${sel.slide} 頁</p>
+      ${canRun ? h`<div class="row mt"><button class="btn p" data-act="scn-run" data-v="">執行主流程</button>${Object.entries(sel.variants).map(([k, l]) => h`<button class="btn s" data-act="scn-run" data-v="${k}" title="${l}">例外：${k}</button>`)}</div>` : h`<p class="small muted">唯讀角色可檢視，不可執行。</p>`}
+      ${run ? h`
+        <div class="mt"><span class="tag ${run.status === "COMPLETED" ? "ok" : "warn"}">${run.status === "COMPLETED" ? "完成" : "拒絕"}</span> <b>${run.outcome}</b> <span class="small muted mono">${run.runId}</span></div>
+        <div class="tbl-wrap mt"><table class="resp"><thead><tr><th>#</th><th>步驟</th><th>結果</th><th>說明</th><th>帳本交易</th></tr></thead><tbody>
+        ${run.steps.map((st) => h`<tr><td class="num">${st.n}</td><td>${st.label}</td><td><span class="tag ${st.ok ? "ok" : "bad"}">${st.ok ? "✓" : "✗"}</span></td><td class="small">${st.detail || ""}</td><td class="mono small">${st.txs.map((x) => short(x, 6)).join(" ")}</td></tr>`)}
+        </tbody></table></div>
+        <h4 class="mt">對帳（存款代幣流通量 = 代幣專戶）</h4>
+        <table class="mini"><thead><tr><th>資產</th><th class="right">流通量</th><th class="right">代幣專戶</th><th></th></tr></thead><tbody>${run.reconciliation.rows.map((r) => h`<tr><td class="mono">${r.asset}</td><td class="right num">${r.supply.toLocaleString("en-US")}</td><td class="right num">${r.tokenReserve.toLocaleString("en-US")}</td><td><span class="tag ${r.diff === 0 ? "ok" : "bad"}">${r.diff === 0 ? "一致" : "差異 " + r.diff}</span></td></tr>`)}</tbody></table>` : ""}
+    </div>
+  </div>
+  <div class="card mt"><h3>最近執行</h3><div class="tbl-wrap"><table class="resp"><thead><tr><th>執行編號</th><th>案例</th><th>情境</th><th>結果</th><th>說明</th><th>時間</th></tr></thead><tbody>
+    ${d.runs.map((r) => h`<tr><td class="mono">${r.runId}</td><td>${r.scenario} ${r.title}</td><td>${r.variant || "主流程"}</td><td><span class="tag ${r.status === "COMPLETED" ? "ok" : "warn"}">${r.status === "COMPLETED" ? "完成" : "拒絕"}</span></td><td class="small">${r.outcome}</td><td class="nowrap">${tpe(r.finishedAt)}</td></tr>`)}
+  </tbody></table></div></div>`;
+}
+
+// --------------------------------------------------------------------------
 // data & render
 async function load() {
   if (!S.session) return;
@@ -876,6 +912,7 @@ async function load() {
     if (S.tab === "audit") jobs.push(loadAudit());
     if (S.tab === "system") jobs.push(api("/api/system").then((s) => (S.system = s)), api("/api/batch").then((b) => (S.batch = b)).catch(() => (S.batch = null)));
     if (S.tab === "security") jobs.push(api("/api/security/overview").then((s) => (S.security = s)));
+    if (S.tab === "scenarios") jobs.push(api("/api/scenarios").then((r) => (S.scn.data = r)));
     await Promise.all(jobs);
   } catch (err) {
     if (err.status !== 401) toast(err.message);
@@ -910,6 +947,13 @@ root.addEventListener("click", async (ev) => {
     case "restart": S.login = { step: "id", method: S.login.method }; render(); break;
     case "logout": await api("/api/auth/logout", { method: "POST", body: {} }).catch(() => {}); S.session = null; S.overview = null; render(); break;
     case "tab": S.tab = v; S.drawer = null; render(); load(); break;
+    case "scn-sel": S.scn.sel = v; S.scn.run = null; render(); break;
+    case "scn-run": {
+      t.disabled = true;
+      const r = await api(`/api/scenarios/${encodeURIComponent(S.scn.sel)}/run`, { method: "POST", body: v ? { variant: v } : {} }).catch((e) => toast(e.message));
+      if (r) S.scn.run = r.run;
+      load(); break;
+    }
     case "ftype": {
       S.form.type = v;
       S.form.fromWallet = v === "ALLOCATE" ? "HQ" : "";

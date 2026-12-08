@@ -7,7 +7,8 @@
 3. **稽核軌跡**：SHA-256 雜湊鏈，含登入、拒絕、檢視、匯出；一鍵驗證；CSV 匯出（Excel 可直接開啟中文）。
 4. **資安監控與防護**：「資安監控」分頁（稽核員、JIT 管理員）彙整網路、工作負載、身分、金鑰、交易行為、帳本、SLO 99.999% 與事件；鑄造／銷毀異常偵測（速率、重複參考、經辦連續申請）；Kill switch 緊急暫停；Prometheus 指標與 Grafana／Falco／Wazuh 設定即程式碼。
 5. **系統介接與維運**：系統間 API（OAuth 2.0 JWT + mTLS 憑證綁定）、稽核軌跡記錄變更前／變更後、批次作業（日終對帳、稽核錨定、House Keeping）、壓力測試腳本、OpenAPI 3.1 與 Webhook 通知、GCP Terraform 1.5.7 模組與上線前資安檢測證據包，見 [銀行技術需求實作](docs/BANK-REQUIREMENTS.md)。
-6. **多鏈後端**：Chain Router 依 CSI 的 `chain` 欄位分流到 Besu（EVM）或 Canton（Daml）；同一把銀行金鑰簽 EIP-712；全域不變量「Besu + Canton 流通量 = 存款負債」。
+6. **17 個客戶應用案例**：「應用案例」分頁與 `/api/scenarios`，以帳本無關的可程式化合約層（白名單憑證、條件支付、同步交割 DvP／PvP、授權額度、貸款、擔保品、付款憑證、財金跨行）實作零售 01–10 與批發 11–17 的完整流程與例外路徑，見 [應用案例](docs/SCENARIOS.md)。
+7. **多鏈後端**：Chain Router 依 CSI 的 `chain` 欄位分流到 Besu（EVM）或 Canton（Daml）；同一把銀行金鑰簽 EIP-712；全域不變量「Besu + Canton 流通量 = 存款負債」。
 
 > 示範用途：銀行、人員、錢包、PAM 群組均為虛構，不連任何真實系統。
 
@@ -51,9 +52,16 @@ npm run start:dev          # http://localhost:8080
 | `src/audit/` | 雜湊鏈稽核軌跡、CSV 匯出 |
 | `src/security/` | 異常偵測規則、Prometheus 指標、資安總覽 API、基礎設施模擬遙測 |
 | `src/chains/` | CSI v2、簽章、Chain Router、Besu／Canton 模擬與實鏈 adapter |
+| `src/ports/` | SA/SD v4 介面：LedgerPort、ContractSpec、CustodyPort、CoreBankingPort、CompliancePort、LedgerIntent（CSI v2） |
+| `src/infra/` | L1 基礎設施：Sim 帳本 adapter、Canton 外部 party 互動式提交 |
+| `src/assets/` | L2 資產與合約：ContractSpec 目錄、合約參考實作 |
+| `src/platform/` | L3 營運平台：意圖協調器（唯一持有帳本＋金鑰介面）、可程式化平台、帳本讀模型 |
+| `src/pillars/` | 三支柱：帳務（A）、合規與身分（C）、金鑰與簽章（K，三道閘門） |
+| `src/apps/` | L4 應用：17 個應用案例、示範用 FIDO2 核准 |
+| `proto/twdtd/v1/` | 介面的語言中立定義（protobuf） |
 | `web/` | 前端（繁中、RWD、無建置步驟、嚴格 CSP） |
 | `daml/` | Canton `DepositToken` Daml 套件與 Daml Script 測試 |
-| `contracts/` | Besu `Token`／`SettlementConsumer`／`KeyRegistry` 與 forge 測試 |
+| `contracts/` | `DepositTokenV2`（v4：五權分立、白名單、無 EIP-712）、舊版 `Token`／`SettlementConsumer`／`KeyRegistry` 與 forge 測試 |
 | `canton-localnet/` | Canton LocalNet（私有同步器、node-hosted parties） |
 | `deploy/gcp/` | Cloud Run + IAP 部署腳本 |
 | `deploy/rke2/` | 地端 RKE2 Kustomize 清單（含 Traefik 防護 middleware） |
@@ -78,7 +86,8 @@ BESU_RELAYER_KEY=0x... BESU_WALLETS_FILE=wallets-besu.json BANK_SIGNER_KEY=0x...
 ## 測試與檢核
 
 ```bash
-npm run typecheck && npm test   # 51 個測試
+npm run typecheck && npm test   # 169 個測試
+npm run deps:check              # 四層依賴規則（新違規即失敗）
 npm audit                       # 0 vulnerabilities
 ```
 
@@ -87,6 +96,7 @@ CI（`.github/workflows/ci.yml`）另跑 Daml 建置與測試、forge 測試、S
 ## 文件
 
 - [系統架構](docs/ARCHITECTURE.md)
+- [v4 四層＋三支柱架構與程式對照](docs/ARCHITECTURE-V4.md)
 - [身分與 PAM 串接](docs/PAM-INTEGRATION.md)
 - [資安檢核與弱點掃描](docs/SECURITY-REVIEW.md)
 - [GCP 部署手冊](docs/GCP-DEPLOYMENT.md)
@@ -96,6 +106,7 @@ CI（`.github/workflows/ci.yml`）另跑 Daml 建置與測試、forge 測試、S
 - [GCP Terraform 1.5.7 模組](infra/terraform/gcp/README.md)
 - [地端部署手冊（RKE2）](docs/ONPREM-RKE2.md)
 - [資安監控與攻擊防護](docs/SECURITY-MONITORING.md)
+- [17 個客戶應用案例（可程式化存款代幣）](docs/SCENARIOS.md)
 
 ## 授權
 
