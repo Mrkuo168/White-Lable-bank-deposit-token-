@@ -185,7 +185,7 @@ const b64ToHex = (b: string) => Buffer.from(b, "base64").toString("hex");
  * LedgerPort over Canton interactive submission (TOKEN_BASIC + ALLOWLIST via
  * KycApproval). MINT/BURN/TRANSFER only; ATOMIC and CONTRACT_CALL are refused
  * with CAPABILITY_MISSING until the Daml escrow/swap templates exist (PLANNED
- * in src/assets/specs.ts). Events streaming is R3 (update stream).
+ * in src/assets/specs.ts). Event streaming is R2 (update stream).
  */
 export class CantonExternalAdapter implements LedgerPort {
   private readonly pending = new Map<string, Pending>();
@@ -364,7 +364,7 @@ export class CantonExternalAdapter implements LedgerPort {
 
   // eslint-disable-next-line require-yield
   async *events(): AsyncIterable<LedgerEvent> {
-    // R3: subscribe to /v2/updates for the issuer party and map Holding create/archive.
+    // R2: subscribe to /v2/updates for the issuer party and map Holding create/archive.
     return;
   }
 

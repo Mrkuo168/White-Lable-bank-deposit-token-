@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.20;
 
-/// @title DepositTokenV2 — ContractSpec TOKEN@2.0.0 + IDENTITY@1.0.0 (SA/SD v4, slide 23)
+/// @title DepositTokenV2 — ContractSpec TOKEN@1.0.0 + IDENTITY@1.0.0 (SA/SD v4, slide 23)
 /// @notice Deposit token for the v4 four-layer architecture (decision D-4):
 ///  - no EIP-712 instruction verification and no relayer: every state change is
 ///    a direct call by the key that holds the corresponding power, signed in the

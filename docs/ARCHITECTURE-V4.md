@@ -49,7 +49,7 @@ D-4：新路徑沒有 EIP-712 驗章與 relayer。舊的 `Token.sol`＋`Settleme
 3. `POST /v2/interactive-submission/execute`，`partySignatures` 用 `SIGNATURE_FORMAT_CONCAT`、`SIGNING_ALGORITHM_SPEC_ED25519`，`signedBy` 為 party 的 fingerprint。
 4. 以 `SettlementReceipt` 判定終局與冪等。
 
-參與者節點的 Ledger API 使用者不再需要發行行的 actAs 權限。限制：閘門 2 的 Canton 解碼器還不會自行重算 prepared-transaction 雜湊（R3），預設拒簽；只有明確設定信任準備節點時才簽。ATOMIC 與 CONTRACT_CALL 尚未支援（Daml Escrow／Swap 樣板為 PLANNED）。
+參與者節點的 Ledger API 使用者不再需要發行行的 actAs 權限。限制：閘門 2 的 Canton 解碼器還不會自行重算 prepared-transaction 雜湊（R3 金鑰支柱），預設拒簽；只有明確設定信任準備節點時才簽。ATOMIC 與 CONTRACT_CALL 尚未支援（Daml Escrow／Swap 樣板為 PLANNED）。
 
 ## 介面定義與認證測試
 
@@ -58,12 +58,17 @@ D-4：新路徑沒有 EIP-712 驗章與 relayer。舊的 `Token.sol`＋`Settleme
 
 ## 已知差距（依賴規則基準線）
 
-`.dependency-cruiser-known-violations.json` 凍結了舊主流程的 13 項違規（`src/domain/operations.ts` 直接匯入 `src/chains/*` 與 `src/auth/*`，以及兩個循環依賴）。CI 只擋新增的違規；R2 把舊主流程改走協調器後，重新產生基準線（`npm run deps:baseline`）。
+`.dependency-cruiser-known-violations.json` 凍結了舊主流程的 13 項違規（`src/domain/operations.ts` 直接匯入 `src/chains/*` 與 `src/auth/*`，以及兩個循環依賴）。CI 只擋新增的違規；舊主流程改走協調器後，重新產生基準線（`npm run deps:baseline`）。
 
-## 後續（依 SA/SD v4 路線圖）
+## 路線圖進度（SA/SD v4 第 30 頁）
 
-| 階段 | 內容 | 依賴 |
-|---|---|---|
-| R2 | 舊主流程（Maker/Checker、`src/chains/`）改走協調器；移除 CSI EIP-712 與 relayer；清空基準線 | — |
-| R3 | Canton 雜湊重算解碼器、`/v2/updates` 事件串流、EVM adapter 對接 `DepositTokenV2` | D-9..D-12 |
-| R4 | HSM／MPC 實體 custody、PostgreSQL 狀態、Java 版同步 | D-9..D-12 |
+| 階段 | v4 內容 | 本 PR 完成 | 尚未完成 |
+|---|---|---|---|
+| R1 介面先行 | LedgerPort、CustodyPort、CSI v2（TypeScript＋protobuf）；依賴規則 CI | 全部，另加 ContractSpec、CoreBankingPort、CompliancePort 與契約測試 | — |
+| R2 L1 收斂 | ChainAdapter 與 ProgrammableLedger 合併；Sim／Canton／EVM 實作 prepare/submit/track；FinalityEvent | ProgrammableLedger 併入 LedgerPort；Sim 與 Canton（D-3）實作；Adapter 認證測試集 v1 | EVM adapter（對接 `DepositTokenV2`）；舊 ChainAdapter 與主流程移除 |
+| R3 金鑰支柱 | Custody Gateway＋閘門 1–3；DevCustody → SoftHSM → 實體 HSM；MPC 選型 | DevCustody 三道閘門、金鑰分級 T0～T3、Sim 解碼器 | Canton 雜湊重算解碼器、EVM 解碼器、SoftHSM／HSM、MPC |
+| R4 L3 協調器 | 意圖協調器、Outbox、PostgreSQL、規則包版本化＋decisionHash | 協調器、規則包＋決策雜湊、17 案例改走 Port 並全數通過 | Outbox、PostgreSQL、舊主流程改走協調器 |
+| R5 L4 核准 | FIDO2 核准簽 intentHash；授權樹 N-of-M | 示範用裝置金鑰對 intentHash 簽章（`DemoApprovals`） | 真正的 WebAuthn、企業授權樹 |
+| R6 Solana 試點 | Solana Adapter（devnet） | — | 全部 |
+
+舊主流程（`src/domain/operations.ts` 與 `src/chains/`，含 CSI EIP-712 與 relayer）於 R2／R4 改走協調器後移除，依賴規則基準線同時清空。依 D-9～D-12 的項目（以太坊 L2 終局門檻、財金範本、金鑰交付選項）不在本 PR。
